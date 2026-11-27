@@ -87,10 +87,10 @@ def main() -> None:
     prev = {}
     if OUT_LABELS.exists():
         prev = {x["qid"]: x for x in csv.DictReader(OUT_LABELS.open(encoding="utf-8-sig", newline=""))}
-    keep = ["answerable_in_index", "gold_chunk_ids", "art_match", "judge"]
+    keep = ["answerable_in_index", "gold_chunk_ids", "art_match", "judge", "judge_reason"]
     with OUT_LABELS.open("w", encoding="utf-8-sig", newline="") as f:
         w = csv.writer(f, lineterminator="\n")
-        w.writerow(["qid", "label", "status", "answerable_in_index", "note", "gold_chunk_ids", "art_match", "judge"])
+        w.writerow(["qid", "label", "status", "answerable_in_index", "note", "gold_chunk_ids", "art_match", "judge", "judge_reason"])
         for r in rows:
             p = prev.get(r["qid"], {})
             w.writerow([r["qid"], r["label"], r["status"], p.get("answerable_in_index", ""), r["_rule"],

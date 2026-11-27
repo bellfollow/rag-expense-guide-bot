@@ -3,9 +3,11 @@
 1) export  - question으로 top-5 검색(embeddings.embed_texts + search, /search와 같은 경로) 후
              eval/judge_in/<qid>.md 생성 (question, short_answer, 청크 id+전문, 판정 기준, 출력 JSON 스키마),
              eval/judge_retrieved.json에 qid별 retrieved id 5개 저장, labels_qna.csv의 art_match 계산.
-2) (사람)  - Neon이 judge_in을 읽고 eval/judge_out/<qid>.json에 {"supporting": [...], "verdict": "Y|N_cov|N_ver"}를 쓴다.
+2) (사람)  - Neon이 judge_in을 읽고 eval/judge_out/<qid>.json에 {"supporting": [...], "verdict": "Y|N_cov|N_ver", "evidence": "..."}를 쓴다.
 3) import  - judge_out을 검증해 answerable_in_index / gold_chunk_ids / judge(=neon)를 쓴다.
-             검증: (a) JSON 스키마 (b) supporting이 그 qid의 retrieved 5개 안 (c) Y인데 supporting 비어 있지 않음.
+             검증: (a) JSON 스키마 (b) supporting이 그 qid의 retrieved 5개 안 (c) Y인데 supporting 비어 있지 않음
+             (d) evidence(공백 제거)가 supporting 청크 중 하나에 substring으로 있음 — N_ver는 retrieved 5개 전체, N_cov는 evidence가 "".
+             청크 전문은 judge_in/<qid>.md에서 읽으므로 import에도 judge_in이 필요하다.
              걸리면 answerable_in_index="?"로 두고 qid·사유를 출력한다. judge_out 파일이 없는 qid는 건드리지 않는다.
 
   Y = 청크가 short_answer 뒷받침 / N_cov = 인덱스에 근거 없음 / N_ver = 청크가 short_answer와 반대
@@ -30,7 +32,7 @@ from pathlib import Path
 
 POOL = Path("manual/QnA/qna_pool_labeled.csv")
 LABELS = Path("eval/labels_qna.csv")
-FIELDS = ["qid", "label", "status", "answerable_in_index", "note", "gold_chunk_ids", "art_match", "judge"]
+FIELDS = ["qid", "label", "status", "answerable_in_index", "note", "gold_chunk_ids", "art_match", "judge", "judge_reason"]
 IN_SCOPE = {"사용기준", "혁신법", "시행령", "시행규칙", "표준지침"}
 
 ART = r"제\s?(\d+)\s?조(?:의\s?(\d+))?"
@@ -86,7 +88,7 @@ def chunk_has(text: str, law: str, article: str) -> bool:
 JUDGE_IN = Path("eval/judge_in")
 JUDGE_OUT = Path("eval/judge_out")
 MANIFEST = Path("eval/judge_retrieved.json")  # qid -> {"retrieved": [chunk id x5]} — 읽는 쪽 검증 기준
-VERDICTS = ("Y", "N_cov", "N_ver")
+VERDICTS = ("Y", "N_cov", "N_ver", "?")
 JUDGE_NAME = "neon"
 
 MD = """# {qid}
@@ -102,7 +104,8 @@ MD = """# {qid}
 ## 판정 기준
 - `Y`: 하나 이상의 청크가 정답 요약의 결론을 뒷받침한다. 뒷받침하는 청크 id를 `supporting`에 모두 넣는다.
 - `N_cov`: 어떤 청크도 정답 요약을 뒷받침하지 못한다(근거 없음). `supporting`은 빈 배열.
-- `N_ver`: 청크 내용이 정답 요약과 **반대되는** 결론이다. `supporting`은 빈 배열.
+- `N_ver`: 청크 내용이 정답 요약과 **반대되는** 결론이다. `supporting`은 빈 배열. `evidence`는 반대 결론을 담은 청크에서 복사한다.
+- `?`: 위 셋 중 어느 것인지 확신할 수 없다(청크가 애매하거나 정답 요약이 불명확). `supporting`은 빈 배열, `evidence`는 빈 문자열 `""`. 억지로 고르지 말고 `?`를 써라.
 
 ## 청크 (top-5)
 {chunks}
@@ -110,8 +113,9 @@ MD = """# {qid}
 ## 출력
 `eval/judge_out/{qid}.json`에 아래 형식의 JSON **하나만** 쓴다. 설명·코드블록 없이 JSON만.
 `supporting`에는 위 5개 청크의 id만 쓸 수 있다.
+`evidence`에는 판정 근거가 된 문장 1개를 청크에서 **그대로 복사**해 넣는다(요약·의역·생략 금지). `Y`와 `N_ver`에서는 필수, `N_cov`와 `?`에서는 빈 문자열 `""`.
 
-{{"supporting": ["<chunk id>", "..."], "verdict": "Y | N_cov | N_ver"}}
+{{"supporting": ["<chunk id>", "..."], "verdict": "Y | N_cov | N_ver | ?", "evidence": "<청크에서 그대로 복사한 문장 1개>"}}
 """
 
 
@@ -174,30 +178,54 @@ def export(args) -> None:
         (JUDGE_IN / f'{r["qid"]}.md').write_text(text, encoding="utf-8", newline="\n")
         manifest[r["qid"]] = {"retrieved": [str(h.id) for h in hits]}
         r["art_match"] = art_match(p["answer"], chunks)
-        r["answerable_in_index"] = r["gold_chunk_ids"] = r["judge"] = ""  # 조문 대조 시절 값은 폐기, 판정은 import가 채운다
+        r["answerable_in_index"] = r["gold_chunk_ids"] = r["judge"] = r["judge_reason"] = ""  # 조문 대조 시절 값은 폐기, 판정은 import가 채운다
     MANIFEST.write_text(json.dumps(manifest, ensure_ascii=False, indent=1) + "\n", encoding="utf-8", newline="\n")
     write_labels(rows)
     print(f"export {len(targets)} -> {JUDGE_IN}/, {MANIFEST}; art_match", dict(Counter(r["art_match"] for r in targets)),
           file=sys.stderr)
 
 
-def check(d, retrieved: list[str]) -> tuple[str, list[str]]:
-    """judge_out JSON 검증. (answerable_in_index, supporting) — 걸리면 ("?", []) + 사유는 호출자가 출력"""
+def squash(t: str) -> str:
+    return re.sub(r"\s+", "", t)  # 공백·줄바꿈 전부 제거
+
+
+CHUNK_RE = re.compile(r'<chunk id="([^"]+)">\n(.*?)\n</chunk>', re.S)
+
+
+def check(d, retrieved: list[str], chunk_text: dict[str, str]) -> tuple[str, list[str], list[str]]:
+    """judge_out JSON 검증. (verdict, supporting, evidence가 발견된 청크 id) — 걸리면 ValueError(사유)를 낸다.
+    verdict가 ?(판정자가 모르겠다고 함)이면 ValueError("judge_unsure")로, schema 오류와 구분한다."""
     if not (isinstance(d, dict) and d.get("verdict") in VERDICTS and isinstance(d.get("supporting"), list)
-            and all(isinstance(i, str) for i in d["supporting"])):
+            and all(isinstance(i, str) for i in d["supporting"]) and isinstance(d.get("evidence"), str)):
         raise ValueError("schema")
+    if d["verdict"] == "?":
+        if d["supporting"] or d["evidence"]:
+            raise ValueError("schema: ?인데 supporting/evidence가 비어 있지 않음")
+        raise ValueError("judge_unsure")
     if not set(d["supporting"]) <= set(retrieved):
-        raise ValueError("supporting id가 retrieved 5개 밖(환각)")
+        raise ValueError("not_in_retrieved")
     if d["verdict"] == "Y" and not d["supporting"]:
-        raise ValueError("verdict=Y인데 supporting 비어 있음")
-    return d["verdict"], d["supporting"]
+        raise ValueError("y_without_supporting")
+    ev = squash(d["evidence"])
+    if d["verdict"] == "N_cov":
+        if ev:
+            raise ValueError("schema: N_cov인데 evidence가 비어 있지 않음")
+    else:
+        # (d) evidence가 supporting 청크 중 하나에 그대로 들어 있어야 한다.
+        # N_ver는 supporting이 빈 배열이라 retrieved 5개 전체를 대상으로 본다.
+        pool = d["supporting"] or retrieved
+        where = [i for i in pool if ev and ev in squash(chunk_text.get(i, ""))]
+        if not where:
+            raise ValueError("evidence_not_found")
+        return d["verdict"], d["supporting"], where
+    return d["verdict"], d["supporting"], []
 
 
 def import_(args) -> None:
     out_dir = Path(args.judge_out)
     manifest = json.loads(MANIFEST.read_text(encoding="utf-8"))
     rows = read_labels()
-    flagged, missing, dist = [], [], Counter()
+    flagged, missing, dist, n_ver = [], [], Counter(), []
     for r in rows:
         qid = r["qid"]
         if qid not in manifest:
@@ -206,15 +234,23 @@ def import_(args) -> None:
         if not f.exists():
             missing.append(qid)  # 아직 안 쓴 문항은 기존 값을 건드리지 않는다
             continue
+        md = JUDGE_IN / f"{qid}.md"
+        texts = dict(CHUNK_RE.findall(md.read_text(encoding="utf-8"))) if md.exists() else {}
         try:
-            verdict, sup = check(json.loads(f.read_text(encoding="utf-8")), manifest[qid]["retrieved"])
+            verdict, sup, where = check(json.loads(f.read_text(encoding="utf-8")), manifest[qid]["retrieved"], texts)
+            if verdict == "N_ver":
+                n_ver.append((qid, where))
+            reason = ""
         except (ValueError, json.JSONDecodeError) as e:
-            flagged.append((qid, str(e)))
-            verdict, sup = "?", []
+            detail = "bad_json: " + str(e) if isinstance(e, json.JSONDecodeError) else str(e)
+            flagged.append((qid, detail))
+            verdict, sup, reason = "?", [], detail.split(":")[0]  # CSV에는 사유 토큰만, 상세는 출력에만
         r["answerable_in_index"], r["gold_chunk_ids"], r["judge"] = verdict, ";".join(sup), JUDGE_NAME
+        r["judge_reason"] = reason
         dist[verdict] += 1
     write_labels(rows)
     print("verdict", dict(dist), file=sys.stderr)
+    print(f"N_ver {len(n_ver)}건 (사람 검수용: evidence가 발견된 청크 id):", *(f"\n  {q}: {';'.join(w)}" for q, w in n_ver), file=sys.stderr)
     print(f"검증에 걸린 qid {len(flagged)}건:", *(f"\n  {q}: {why}" for q, why in flagged), file=sys.stderr)
     print(f"judge_out 없음 {len(missing)}건", missing[:10], "..." if len(missing) > 10 else "", file=sys.stderr)
 
