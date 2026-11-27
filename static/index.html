@@ -92,13 +92,6 @@
   }
   .bubble.bot .card { background: #fff; border-radius: 4px 18px 18px 18px; padding: 20px 24px; box-shadow: 0 1px 4px rgba(0,0,0,.08); }
 
-  .confidence {
-    display: inline-flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 600;
-    padding: 4px 10px; border-radius: 20px; margin-bottom: 14px;
-  }
-  .confidence.normal { background: #e8f5e9; color: #2e7d32; }
-  .confidence.weak   { background: #fff8e1; color: #f57f17; }
-  .confidence.out    { background: #fce4ec; color: #c62828; }
 
   .answer { font-size: 15px; line-height: 1.75; color: #1a1a2e; }
   .answer h1,.answer h2,.answer h3 { margin: 14px 0 6px; font-size: 15px; }
@@ -113,10 +106,7 @@
   .sources-title { font-size: 12px; color: #888; margin-bottom: 8px; font-weight: 600; letter-spacing: .04em; }
   .source-item { display: flex; align-items: center; gap: 10px; font-size: 12px; color: #555; padding: 4px 0; }
   .score-bar-wrap { width: 60px; height: 6px; background: #eee; border-radius: 3px; flex-shrink: 0; }
-  .score-bar { height: 100%; border-radius: 3px; }
-  .score-high { background: #43a047; }
-  .score-mid  { background: #fb8c00; }
-  .score-low  { background: #e53935; }
+  .score-bar { height: 100%; border-radius: 3px; background: #90a4ae; }
 
   .loading .dot {
     display: inline-block; width: 8px; height: 8px; border-radius: 50%;
@@ -635,30 +625,16 @@ const queryEl    = document.getElementById('query');
 const sendBtn    = document.getElementById('send-btn');
 let attachedFile = null;
 
-function confidenceInfo(sources) {
-  if (!sources || sources.length === 0)
-    return { cls: 'out', label: '⛔ 문서 범위 밖 질문일 수 있습니다' };
-  const max = Math.max(...sources.map(s => s.score));
-  if (max >= 0.55) return { cls: 'normal', label: '✅ 근거 문서 확인됨' };
-  if (max >= 0.45) return { cls: 'weak',   label: '⚠️ 근거가 약합니다. 담당자 확인 권장' };
-  return { cls: 'out', label: '⛔ 문서 범위 밖 질문일 수 있습니다' };
-}
-
-function scoreColor(score) {
-  if (score >= 0.55) return 'score-high';
-  if (score >= 0.45) return 'score-mid';
-  return 'score-low';
-}
-
 function buildSourcesHtml(sources) {
   if (!sources || sources.length === 0) return '';
   return `<div class="sources">
     <div class="sources-title">참고 출처</div>
     ${sources.map(s => {
+      // 점수 분포가 answerable/no_answer 간에 겹쳐서 임계값 색·판정 문구는 쓰지 않는다 (audit A-01). raw cosine score만 표시.
       const pct = Math.round(s.score * 100);
       return `<div class="source-item">
-        <div class="score-bar-wrap"><div class="score-bar ${scoreColor(s.score)}" style="width:${pct}%"></div></div>
-        <span>${pct}%</span>
+        <div class="score-bar-wrap"><div class="score-bar" style="width:${pct}%"></div></div>
+        <span>${s.score.toFixed(3)}</span>
         <span>${s.source_file} ${s.title ? '· ' + s.title : ''}</span>
       </div>`;
     }).join('')}
@@ -749,10 +725,8 @@ function appendLoading() {
 function replaceLoading(answer, sources) {
   const loading = document.getElementById('loading-bubble');
   if (!loading) return;
-  const conf = sources === null ? null : confidenceInfo(sources);
   loading.id = '';
   loading.innerHTML = `<div class="card">
-    ${conf ? `<div class="confidence ${conf.cls}">${conf.label}</div>` : ''}
     <div class="answer">${marked.parse(answer)}</div>
     ${buildSourcesHtml(sources)}
   </div>`;
