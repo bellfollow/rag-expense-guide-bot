@@ -87,6 +87,7 @@ def chunk_has(text: str, law: str, article: str) -> bool:
 
 JUDGE_IN = Path("eval/judge_in")
 JUDGE_OUT = Path("eval/judge_out")
+JUDGE_HUMAN = Path("eval/judge_human")  # 사람이 고친 판정. 있으면 judge_out보다 우선, 같은 스키마·검증
 MANIFEST = Path("eval/judge_retrieved.json")  # qid -> {"retrieved": [chunk id x5]} — 읽는 쪽 검증 기준
 VERDICTS = ("Y", "N_cov", "N_ver", "?")
 JUDGE_NAME = "neon"
@@ -230,7 +231,9 @@ def import_(args) -> None:
         qid = r["qid"]
         if qid not in manifest:
             continue
-        f = out_dir / f"{qid}.json"
+        f, judge = out_dir / f"{qid}.json", JUDGE_NAME
+        if (JUDGE_HUMAN / f"{qid}.json").exists():
+            f, judge = JUDGE_HUMAN / f"{qid}.json", "human"
         if not f.exists():
             missing.append(qid)  # 아직 안 쓴 문항은 기존 값을 건드리지 않는다
             continue
@@ -245,7 +248,7 @@ def import_(args) -> None:
             detail = "bad_json: " + str(e) if isinstance(e, json.JSONDecodeError) else str(e)
             flagged.append((qid, detail))
             verdict, sup, reason = "?", [], detail.split(":")[0]  # CSV에는 사유 토큰만, 상세는 출력에만
-        r["answerable_in_index"], r["gold_chunk_ids"], r["judge"] = verdict, ";".join(sup), JUDGE_NAME
+        r["answerable_in_index"], r["gold_chunk_ids"], r["judge"] = verdict, ";".join(sup), judge
         r["judge_reason"] = reason
         dist[verdict] += 1
     write_labels(rows)
