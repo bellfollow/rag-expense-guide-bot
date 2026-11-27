@@ -258,16 +258,16 @@ cb038,안내,active,?,manual,,Y,neon,judge_unsure
 cb039,불가,active,N_cov,exact,,?,neon,
 cb040,가능,active,N_cov,exact,,Y,neon,
 cb041,가능,active,?,exact,,Y,neon,judge_unsure
-cb042,가능,active,,exact,,?,,
-cb043,가능,active,,manual as_of=2026-05-06,,Y,,
-cb044,조건부,active,,manual,,Y,,
-cb045,조건부,active,,cond,,?,,
-cb046,가능,active,,exact,,?,,
-cb047,조건부,active,,cond,,?,,
-cb048,안내,active,,guide,,?,,
-cb049,가능,active,,exact,,?,,
-cb050,가능,active,,exact,,?,,
-cb051,조건부,active,,manual,,?,,
+cb042,가능,active,Y,exact,941f383f-8b48-4703-8979-f0c763aecbc4;0cfac112-b772-4cb5-a8fc-04ad1b1f1011,?,neon,
+cb043,가능,active,N_ver,manual as_of=2026-05-06,,Y,neon,
+cb044,조건부,active,?,manual,,Y,neon,judge_unsure
+cb045,조건부,active,N_cov,cond,,?,neon,
+cb046,가능,active,?,exact,,?,neon,judge_unsure
+cb047,조건부,active,?,cond,,?,neon,judge_unsure
+cb048,안내,active,Y,guide,0b896744-b9c6-4b6d-9795-d085be0520e6;bec96ce5-9d27-4806-8a27-e02791ace122;669f4a08-e73d-45b9-be64-d7cd9b683180,?,neon,
+cb049,가능,active,?,exact,,?,neon,judge_unsure
+cb050,가능,active,N_cov,exact,,?,neon,
+cb051,조건부,active,N_cov,manual,,?,neon,
 cb052,가능,active,,caution_only,,Y,,
 cb053,조건부,active,,own_rule,,?,,
 cb054,조건부,active,,manual,,Y,,
