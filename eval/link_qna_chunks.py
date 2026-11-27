@@ -1,0 +1,234 @@
+"""casebook 87건(excluded 제외)이 인덱스로 답 가능한지 외부 판정자(Neon)에게 맡기고, 결과를 labels_qna.csv에 반영한다.
+
+1) export  - question으로 top-5 검색(embeddings.embed_texts + search, /search와 같은 경로) 후
+             eval/judge_in/<qid>.md 생성 (question, short_answer, 청크 id+전문, 판정 기준, 출력 JSON 스키마),
+             eval/judge_retrieved.json에 qid별 retrieved id 5개 저장, labels_qna.csv의 art_match 계산.
+2) (사람)  - Neon이 judge_in을 읽고 eval/judge_out/<qid>.json에 {"supporting": [...], "verdict": "Y|N_cov|N_ver"}를 쓴다.
+3) import  - judge_out을 검증해 answerable_in_index / gold_chunk_ids / judge(=neon)를 쓴다.
+             검증: (a) JSON 스키마 (b) supporting이 그 qid의 retrieved 5개 안 (c) Y인데 supporting 비어 있지 않음.
+             걸리면 answerable_in_index="?"로 두고 qid·사유를 출력한다. judge_out 파일이 없는 qid는 건드리지 않는다.
+
+  Y = 청크가 short_answer 뒷받침 / N_cov = 인덱스에 근거 없음 / N_ver = 청크가 short_answer와 반대
+
+art_match = 예전 방식(해설이 인용한 조문이 청크에 있는지, Y/N/?). note가 아니라 별도 컬럼이다
+(note는 label_qna.py가 다시 쓰는 칸이라 재실행 때 지워진다). label/status는 건드리지 않는다.
+원본 pool(manual/QnA/*.csv)은 읽기만 한다. 조문 대조 단위는 조이고, 인용문 본문 속 내부 참조는 뽑지 않는다.
+judge_in/은 Q&A 원문과 매뉴얼 전문이 들어 있으니 커밋 대상이 아니다.
+
+실행:
+  py -3.12 eval/link_qna_chunks.py export --qdrant <qdrant_data 복사본>   # qdrant-client, .env 키 필요
+  python   eval/link_qna_chunks.py import                                  # 표준 라이브러리만
+"""
+import argparse
+import csv
+import json
+import os
+import re
+import sys
+from collections import Counter
+from pathlib import Path
+
+POOL = Path("manual/QnA/qna_pool_labeled.csv")
+LABELS = Path("eval/labels_qna.csv")
+FIELDS = ["qid", "label", "status", "answerable_in_index", "note", "gold_chunk_ids", "art_match", "judge"]
+IN_SCOPE = {"사용기준", "혁신법", "시행령", "시행규칙", "표준지침"}
+
+ART = r"제\s?(\d+)\s?조(?:의\s?(\d+))?"
+LAW_RE = re.compile(r"(「[^」]{2,40}」|｢[^｣]{2,40}｣|사용\s?기준|혁신법\s*시행령|혁신법\s*시행규칙|혁신법|시행령|시행규칙|표준지침)")
+CITE_RE = re.compile(LAW_RE.pattern + r"[」｣>)\s]*" + ART)
+HEAD_RE = re.compile(r"^" + ART + r"\(", re.M)  # 줄 머리 조문 제목
+
+
+def law_of(name: str) -> str:
+    n = re.sub(r"\s", "", name)
+    if "사용기준" in n:
+        return "사용기준"
+    if "시행령" in n:
+        return "시행령"
+    if "시행규칙" in n:
+        return "시행규칙"
+    if "표준지침" in n:
+        return "표준지침"
+    if "혁신법" in n or n.strip("「」｢｣") == "국가연구개발혁신법":
+        return "혁신법"
+    return "기타:" + n.strip("「」｢｣")
+
+
+def art(m_no: str, m_sub: str | None) -> str:
+    return f"제{m_no}조" + (f"의{m_sub}" if m_sub else "")
+
+
+def citations(answer: str) -> set[tuple[str, str]]:
+    out = set()
+    for m in CITE_RE.finditer(answer):
+        out.add((law_of(m.group(1)), art(m.group(2), m.group(3))))
+    for m in HEAD_RE.finditer(answer):
+        laws = [law_of(x.group(1)) for x in LAW_RE.finditer(answer[:m.start()])]
+        if laws:  # 직전 법명 마커를 따라간다 (예: <국가연구개발사업 연구개발비 사용기준> 아래 조문)
+            out.add((laws[-1], art(m.group(1), m.group(2))))
+    return out
+
+
+def chunk_has(text: str, law: str, article: str) -> bool:
+    n = re.sub(r"\s", "", text)
+    base = re.escape(article).replace("제", "제", 1)
+    pat = re.compile(r"(?<!\d)" + base + r"(?!의\d)(?!\d)")
+    for m in pat.finditer(n):
+        before = n[max(0, m.start() - 60):m.start()]
+        if any(law_of(x.group(1)) == law for x in LAW_RE.finditer(before)):
+            return True
+        if m.start() == 0 or n[m.start() - 1] == "\n":
+            if any(law_of(x.group(1)) == law for x in LAW_RE.finditer(n)):
+                return True
+    return False
+
+
+JUDGE_IN = Path("eval/judge_in")
+JUDGE_OUT = Path("eval/judge_out")
+MANIFEST = Path("eval/judge_retrieved.json")  # qid -> {"retrieved": [chunk id x5]} — 읽는 쪽 검증 기준
+VERDICTS = ("Y", "N_cov", "N_ver")
+JUDGE_NAME = "neon"
+
+MD = """# {qid}
+
+아래 [질문]과 [정답 요약], 그리고 검색된 청크 5개가 있다. **청크 내용만 보고** 판정하라. 일반 지식·추측은 쓰지 마라.
+
+## 질문
+{q}
+
+## 정답 요약
+{a}
+
+## 판정 기준
+- `Y`: 하나 이상의 청크가 정답 요약의 결론을 뒷받침한다. 뒷받침하는 청크 id를 `supporting`에 모두 넣는다.
+- `N_cov`: 어떤 청크도 정답 요약을 뒷받침하지 못한다(근거 없음). `supporting`은 빈 배열.
+- `N_ver`: 청크 내용이 정답 요약과 **반대되는** 결론이다. `supporting`은 빈 배열.
+
+## 청크 (top-5)
+{chunks}
+
+## 출력
+`eval/judge_out/{qid}.json`에 아래 형식의 JSON **하나만** 쓴다. 설명·코드블록 없이 JSON만.
+`supporting`에는 위 5개 청크의 id만 쓸 수 있다.
+
+{{"supporting": ["<chunk id>", "..."], "verdict": "Y | N_cov | N_ver"}}
+"""
+
+
+def load_chunks(c) -> list[tuple[str, str]]:
+    chunks, off = [], None
+    while True:
+        b, off = c.scroll("documents", limit=200, offset=off, with_payload=True, with_vectors=False)
+        chunks += [(str(p.id), p.payload["content"]) for p in b]
+        if off is None:
+            return chunks
+
+
+def read_labels() -> list[dict]:
+    return list(csv.DictReader(LABELS.open(encoding="utf-8-sig", newline="")))
+
+
+def write_labels(rows: list[dict]) -> None:
+    with LABELS.open("w", encoding="utf-8-sig", newline="") as f:
+        w = csv.DictWriter(f, fieldnames=FIELDS, lineterminator="\n")
+        w.writeheader()
+        for r in rows:
+            w.writerow({k: r.get(k, "") for k in FIELDS})
+
+
+def casebook_rows(rows: list[dict], pool: dict) -> list[dict]:
+    return [r for r in rows if pool[r["qid"]]["source"] == "krf_casebook_2026" and r["status"] != "excluded"]
+
+
+def art_match(answer: str, chunks: list[tuple[str, str]]) -> str:
+    """예전 방식: 해설이 인용한 조문이 청크 어딘가에 있는가. Y/N/? (대상 인용 없거나 일부만 발견이면 ?)"""
+    cites = {x for x in citations(answer) if x[0] in IN_SCOPE}
+    found = {(l, a) for l, a in cites if any(chunk_has(t, l, a) for _, t in chunks)}
+    if not cites or (found and found != cites):
+        return "?"
+    return "Y" if found else "N"
+
+
+def export(args) -> None:
+    from dotenv import load_dotenv
+    root = Path(__file__).resolve().parent.parent
+    load_dotenv(root / ".env")
+    os.environ["QDRANT_PATH"] = args.qdrant
+    sys.path.insert(0, str(root))  # config.py, embeddings.py
+    from config import qdrant_client  # 로컬 모드는 같은 폴더를 한 클라이언트만 열 수 있다
+    from embeddings import embed_texts, search
+
+    chunks = load_chunks(qdrant_client)
+    pool = {r["qid"]: r for r in csv.DictReader(POOL.open(encoding="utf-8-sig", newline=""))}
+    rows = read_labels()
+    targets = casebook_rows(rows, pool)
+    vecs = embed_texts([pool[r["qid"]]["question"] for r in targets])  # /search와 같은 임베딩(질의용)
+    JUDGE_IN.mkdir(exist_ok=True)
+    JUDGE_OUT.mkdir(exist_ok=True)
+    manifest = {}
+    for r, v in zip(targets, vecs):
+        p = pool[r["qid"]]
+        hits = search(v, top_k=5)
+        blocks = "\n\n".join(f'<chunk id="{h.id}">\n{h.payload["content"]}\n</chunk>' for h in hits)
+        text = MD.format(qid=r["qid"], q=p["question"], a=p["short_answer"], chunks=blocks)
+        (JUDGE_IN / f'{r["qid"]}.md').write_text(text, encoding="utf-8", newline="\n")
+        manifest[r["qid"]] = {"retrieved": [str(h.id) for h in hits]}
+        r["art_match"] = art_match(p["answer"], chunks)
+        r["answerable_in_index"] = r["gold_chunk_ids"] = r["judge"] = ""  # 조문 대조 시절 값은 폐기, 판정은 import가 채운다
+    MANIFEST.write_text(json.dumps(manifest, ensure_ascii=False, indent=1) + "\n", encoding="utf-8", newline="\n")
+    write_labels(rows)
+    print(f"export {len(targets)} -> {JUDGE_IN}/, {MANIFEST}; art_match", dict(Counter(r["art_match"] for r in targets)),
+          file=sys.stderr)
+
+
+def check(d, retrieved: list[str]) -> tuple[str, list[str]]:
+    """judge_out JSON 검증. (answerable_in_index, supporting) — 걸리면 ("?", []) + 사유는 호출자가 출력"""
+    if not (isinstance(d, dict) and d.get("verdict") in VERDICTS and isinstance(d.get("supporting"), list)
+            and all(isinstance(i, str) for i in d["supporting"])):
+        raise ValueError("schema")
+    if not set(d["supporting"]) <= set(retrieved):
+        raise ValueError("supporting id가 retrieved 5개 밖(환각)")
+    if d["verdict"] == "Y" and not d["supporting"]:
+        raise ValueError("verdict=Y인데 supporting 비어 있음")
+    return d["verdict"], d["supporting"]
+
+
+def import_(args) -> None:
+    out_dir = Path(args.judge_out)
+    manifest = json.loads(MANIFEST.read_text(encoding="utf-8"))
+    rows = read_labels()
+    flagged, missing, dist = [], [], Counter()
+    for r in rows:
+        qid = r["qid"]
+        if qid not in manifest:
+            continue
+        f = out_dir / f"{qid}.json"
+        if not f.exists():
+            missing.append(qid)  # 아직 안 쓴 문항은 기존 값을 건드리지 않는다
+            continue
+        try:
+            verdict, sup = check(json.loads(f.read_text(encoding="utf-8")), manifest[qid]["retrieved"])
+        except (ValueError, json.JSONDecodeError) as e:
+            flagged.append((qid, str(e)))
+            verdict, sup = "?", []
+        r["answerable_in_index"], r["gold_chunk_ids"], r["judge"] = verdict, ";".join(sup), JUDGE_NAME
+        dist[verdict] += 1
+    write_labels(rows)
+    print("verdict", dict(dist), file=sys.stderr)
+    print(f"검증에 걸린 qid {len(flagged)}건:", *(f"\n  {q}: {why}" for q, why in flagged), file=sys.stderr)
+    print(f"judge_out 없음 {len(missing)}건", missing[:10], "..." if len(missing) > 10 else "", file=sys.stderr)
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser()
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    e = sub.add_parser("export", help="top-5 검색 후 eval/judge_in/<qid>.md 생성, art_match 계산")
+    e.add_argument("--qdrant", required=True)
+    i = sub.add_parser("import", help="eval/judge_out/<qid>.json을 검증해서 labels_qna.csv에 반영")
+    i.add_argument("--judge-out", default=str(JUDGE_OUT))
+    args = ap.parse_args()
+    {"export": export, "import": import_}[args.cmd](args)
+
+
+if __name__ == "__main__":
+    main()
