@@ -299,10 +299,10 @@ cb079,불가,active,Y,exact,f452ac1f-3b31-4329-a2b0-31a198b795e2;0074cb28-bee6-4
 cb080,조건부,active,N_cov,cond,,Y,neon,
 cb081,조건부,active,?,manual,,Y,neon,judge_unsure
 cb082,안내,active,Y,manual,c179c427-a13b-411f-96c4-3b28fa25a2ea;fd9074b2-cb07-4dcc-9c5b-fd1314d772c1,Y,neon,
-cb083,가능,active,,manual double_question,,?,,
-cb084,안내,active,,guide,,Y,,
-cb085,가능,active,,exact,,?,,
-cb086,조건부,active,,cond,,Y,,
-cb087,조건부,active,,cond,,Y,,
-cb088,불가,active,,exact,,Y,,
-cb089,불가,active,,manual,,?,,
+cb083,가능,active,Y,manual double_question,300eaa9e-e155-45d1-9f9a-f5a09d94ce9e;9a059b8c-702a-42b5-9e73-ccd9180047da,?,neon,
+cb084,안내,active,Y,guide,bea35e94-2b38-4e17-857e-b9a6054171da,Y,neon,
+cb085,가능,active,Y,exact,12ec0277-7320-4b43-86b8-228906469044,?,neon,
+cb086,조건부,active,?,cond,,Y,neon,judge_unsure
+cb087,조건부,active,Y,cond,0074cb28-bee6-444f-b4aa-fe9dbecb58c8,Y,neon,
+cb088,불가,active,Y,exact,f662df1d-e6ae-4faa-ac03-a95c520a57ec,Y,neon,
+cb089,불가,active,N_cov,manual,,?,neon,
