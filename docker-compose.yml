@@ -1,17 +1,7 @@
 # AI 사업비 집행 챗봇 인프라
-# Qdrant + FastAPI
+# FastAPI 단일 컨테이너. Qdrant는 Render와 같은 로컬 모드(파일 기반)로, 커밋된 qdrant_data/를 그대로 읽는다.
 
 services:
-  # 벡터 DB (RAG용)
-  qdrant:
-    image: qdrant/qdrant:latest
-    container_name: qdrant
-    restart: always
-    ports:
-      - "6333:6333"
-    volumes:
-      - qdrant_storage:/qdrant/storage
-
   # FastAPI PDF 처리 서버
   fastapi:
     build:
@@ -25,7 +15,10 @@ services:
       - GEMINI_API_KEY=${GEMINI_API_KEY}
       - JINA_API_KEY=${JINA_API_KEY}
       - PYTHONUNBUFFERED=1
+      - QDRANT_PATH=/app/qdrant_data
+      - ENABLE_ADMIN_ENDPOINTS=${ENABLE_ADMIN_ENDPOINTS:-0}
     volumes:
+      - ./qdrant_data:/app/qdrant_data
       - ./app.py:/app/app.py
       - ./config.py:/app/config.py
       - ./chunking.py:/app/chunking.py
@@ -34,10 +27,4 @@ services:
       - ./static:/app/static
       - ./validate_conversion.py:/app/validate_conversion.py
       - ./manual:/app/manual
-    depends_on:
-      - qdrant
     command: uvicorn app:app --host 0.0.0.0 --port 5000 --reload
-
-# 도커 전용 볼륨 선언
-volumes:
-  qdrant_storage:

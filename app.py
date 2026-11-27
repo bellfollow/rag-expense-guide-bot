@@ -5,7 +5,7 @@ import tempfile
 from pathlib import Path
 
 import google.generativeai as genai
-from fastapi import FastAPI, File, Form, HTTPException, UploadFile
+from fastapi import Depends, FastAPI, File, Form, HTTPException, UploadFile
 from fastapi.staticfiles import StaticFiles
 
 from chunking import detect_chunking_tier, extract_first_pages_text
@@ -28,6 +28,15 @@ def _raise_if_quota(e: Exception) -> None:
         if str(e).startswith("429 "):
             raise HTTPException(status_code=503, detail=QUOTA_MESSAGE)
         e = e.__cause__ or e.__context__
+
+
+def _require_admin_enabled() -> None:
+    # 공개 데모에 인증이 없으므로 인덱스 삭제·변환(유료)·디버그 엔드포인트는 env로 켤 때만 연다. 기본은 차단.
+    if os.getenv("ENABLE_ADMIN_ENDPOINTS") != "1":
+        raise HTTPException(status_code=403, detail="이 데모에서는 비활성화된 관리용 엔드포인트입니다.")
+
+
+ADMIN_ONLY = [Depends(_require_admin_enabled)]
 
 STATIC_DIR = Path(__file__).parent / "static"
 if STATIC_DIR.exists():
@@ -54,7 +63,7 @@ def health():
 
 # ── 임베딩 파이프라인 ─────────────────────────────────────────
 
-@app.post("/convert-embed-store")
+@app.post("/convert-embed-store", dependencies=ADMIN_ONLY)
 async def convert_embed_store(file: UploadFile = File(...)):
     if not file.filename.lower().endswith('.pdf'):
         raise HTTPException(status_code=400, detail="PDF 파일만 업로드 가능합니다")
@@ -68,7 +77,7 @@ async def convert_embed_store(file: UploadFile = File(...)):
         raise HTTPException(status_code=500, detail=f"파이프라인 처리 중 오류: {e}")
 
 
-@app.post("/convert-embed-store-batch")
+@app.post("/convert-embed-store-batch", dependencies=ADMIN_ONLY)
 async def convert_embed_store_batch(folder_path: str):
     from pathlib import Path
     folder = Path(folder_path)
@@ -98,7 +107,7 @@ async def convert_embed_store_batch(folder_path: str):
             "processed": processed, "skipped": skipped, "failed": failed}
 
 
-@app.post("/embed-from-markdown")
+@app.post("/embed-from-markdown", dependencies=ADMIN_ONLY)
 async def embed_from_markdown(filename: str):
     from pathlib import Path
     md_path = Path("/app/manual/output") / (Path(filename).stem + ".md")
@@ -114,7 +123,7 @@ async def embed_from_markdown(filename: str):
 
 # ── TOC 기반 Tier 1 파이프라인 ───────────────────────────────
 
-@app.post("/parse-toc")
+@app.post("/parse-toc", dependencies=ADMIN_ONLY)
 async def parse_toc(file: UploadFile = File(...)):
     from markitdown import MarkItDown
     from pathlib import Path
@@ -260,7 +269,7 @@ async def parse_toc(file: UploadFile = File(...)):
         raise HTTPException(status_code=500, detail=f"목차 파싱 실패: {e}")
 
 
-@app.post("/convert-by-chapters")
+@app.post("/convert-by-chapters", dependencies=ADMIN_ONLY)
 async def convert_by_chapters(file: UploadFile = File(...), chunks: str = Form("")):
     from pypdf import PdfReader, PdfWriter
     try:
@@ -352,7 +361,7 @@ async def stored_files_endpoint():
         raise HTTPException(status_code=500, detail=str(e))
 
 
-@app.delete("/stored-files/{filename}")
+@app.delete("/stored-files/{filename}", dependencies=ADMIN_ONLY)
 async def delete_file_chunks(filename: str):
     from embeddings import delete_chunks_for_file
     try:
@@ -429,7 +438,7 @@ async def review_settlement_endpoint(
 
 # ── 탐지 / 디버그 ─────────────────────────────────────────────
 
-@app.post("/detect-tier")
+@app.post("/detect-tier", dependencies=ADMIN_ONLY)
 async def detect_tier_endpoint(file: UploadFile = File(...)):
     try:
         content = await file.read()
@@ -450,7 +459,7 @@ async def detect_tier_endpoint(file: UploadFile = File(...)):
         raise HTTPException(status_code=500, detail=f"Tier 탐지 실패: {e}")
 
 
-@app.post("/test-gemini-parse")
+@app.post("/test-gemini-parse", dependencies=ADMIN_ONLY)
 async def test_gemini_parse(file: UploadFile = File(...)):
     try:
         content = await file.read()
@@ -461,7 +470,7 @@ async def test_gemini_parse(file: UploadFile = File(...)):
         raise HTTPException(status_code=502, detail=str(e))
 
 
-@app.post("/detect-noise-patterns")
+@app.post("/detect-noise-patterns", dependencies=ADMIN_ONLY)
 async def detect_noise_patterns(file: UploadFile = File(...)):
     try:
         content = await file.read()
