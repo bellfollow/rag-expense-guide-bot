@@ -51,3 +51,8 @@ variance_probe.md
 eval/*.jsonl
 eval/*_run*.md
 eval/*probe*.md
+# 내부 작업 문서 (A-07: 공개 레포에서 추적 제외, 로컬에는 유지)
+document_backup_*/
+PROJECT_STATE_draft.md
+STATE_DELTA_*.md
+eval/judge_in/
