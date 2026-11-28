@@ -287,16 +287,16 @@ cb067,가능,active,N_cov,caution_only,,Y,neon,,,coverage_gap,
 cb068,안내,active,N_cov,manual,,?,neon,,,coverage_gap,
 cb069,가능,active,N_cov,exact,,?,neon,,,coverage_gap,
 cb070,조건부,active,Y,cond,b5b38a87-8843-4ab0-8971-57de123abc5c,?,neon,,,,1
-cb071,조건부,active,N_cov,own_rule,,?,neon,,,,
+cb071,조건부,active,N_cov,own_rule,,?,neon,,,coverage_gap,
 cb072,가능,active,Y,can,0b896744-b9c6-4b6d-9795-d085be0520e6,?,neon,,,,1
-cb073,가능,active,N_cov,exact,,?,neon,,,,
+cb073,가능,active,N_cov,exact,,?,neon,,,cov_unsure,
 cb074,안내,active,Y,guide,0b896744-b9c6-4b6d-9795-d085be0520e6,?,neon,,,,3
 cb075,안내,active,Y,manual,0cfac112-b772-4cb5-a8fc-04ad1b1f1011,?,neon,,,,3
-cb076,조건부,active,N_cov,cond,,?,neon,,,,
-cb077,안내,active,N_cov,guide,,?,neon,,,,
+cb076,조건부,active,N_cov,cond,,?,neon,,,coverage_gap,
+cb077,안내,active,N_cov,guide,,?,neon,,,coverage_gap,
 cb078,불가,active,Y,exact,f452ac1f-3b31-4329-a2b0-31a198b795e2;c179c427-a13b-411f-96c4-3b28fa25a2ea,?,neon,,,,2
 cb079,불가,active,Y,exact,f452ac1f-3b31-4329-a2b0-31a198b795e2;0074cb28-bee6-444f-b4aa-fe9dbecb58c8,Y,neon,,,,2
-cb080,조건부,active,N_cov,cond,,Y,neon,,,,
+cb080,조건부,active,N_cov,cond,,Y,neon,,,coverage_gap,
 cb081,조건부,active,?,manual,,Y,neon,judge_unsure,,,
 cb082,안내,active,Y,manual,c179c427-a13b-411f-96c4-3b28fa25a2ea;fd9074b2-cb07-4dcc-9c5b-fd1314d772c1,Y,neon,,,,1
 cb083,가능,active,Y,manual double_question,300eaa9e-e155-45d1-9f9a-f5a09d94ce9e;9a059b8c-702a-42b5-9e73-ccd9180047da,?,neon,,,,1
@@ -305,4 +305,4 @@ cb085,가능,active,Y,exact,12ec0277-7320-4b43-86b8-228906469044,?,neon,,,,2
 cb086,조건부,active,?,cond,,Y,neon,judge_unsure,,,
 cb087,조건부,active,Y,cond,0074cb28-bee6-444f-b4aa-fe9dbecb58c8,Y,neon,,,,4
 cb088,불가,active,Y,exact,f662df1d-e6ae-4faa-ac03-a95c520a57ec,Y,neon,,,,1
-cb089,불가,active,N_cov,manual,,?,neon,,,,
+cb089,불가,active,N_cov,manual,,?,neon,,,coverage_gap,
