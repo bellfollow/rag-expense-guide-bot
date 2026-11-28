@@ -272,7 +272,7 @@ cb052,가능,active,N_cov,caution_only,,Y,neon,,,coverage_gap,
 cb053,조건부,active,N_cov,own_rule,,?,neon,,,cov_unsure,
 cb054,조건부,active,Y,manual,197b1193-a6ff-4b45-b644-b4112bce752e,Y,neon,,,,4
 cb055,가능,active,Y,exact,11520108-9e18-48f4-9edc-fdfd11d2c30c,Y,neon,,,,3
-cb056,조건부,active,,own_rule,,Y,,,,,
+cb056,조건부,active,N_cov,own_rule,,Y,neon,,,coverage_gap,
 cb057,불가,active,N_cov,exact,,?,neon,,,coverage_gap,
 cb058,안내,active,N_cov,manual,,?,neon,,,coverage_gap,
 cb059,,excluded,,manual,,,,,,,
