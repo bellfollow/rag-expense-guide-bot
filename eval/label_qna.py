@@ -82,15 +82,16 @@ def main() -> None:
         w.writeheader()
         w.writerows(rows)
     # 커밋 대상: 라벨 요약 (본문 제외).
-    # answerable_in_index/gold_chunk_ids/art_match/judge는 link_qna_chunks.py가 채운다 — 다시 돌려도 지우지 않는다
+    # answerable_in_index/gold_chunk_ids/art_match/judge/judge_reason/gold_chunk_ids2/cov_type/gold_rank는 link_qna_chunks.py가 채운다 — 다시 돌려도 지우지 않는다
     # (note는 이 스크립트가 규칙 이름으로 다시 쓰는 칸이라 거기에는 두지 않는다)
     prev = {}
     if OUT_LABELS.exists():
         prev = {x["qid"]: x for x in csv.DictReader(OUT_LABELS.open(encoding="utf-8-sig", newline=""))}
-    keep = ["answerable_in_index", "gold_chunk_ids", "art_match", "judge", "judge_reason"]
+    keep = ["answerable_in_index", "gold_chunk_ids", "art_match", "judge", "judge_reason", "gold_chunk_ids2", "cov_type", "gold_rank"]
     with OUT_LABELS.open("w", encoding="utf-8-sig", newline="") as f:
         w = csv.writer(f, lineterminator="\n")
-        w.writerow(["qid", "label", "status", "answerable_in_index", "note", "gold_chunk_ids", "art_match", "judge", "judge_reason"])
+        w.writerow(["qid", "label", "status", "answerable_in_index", "note", "gold_chunk_ids", "art_match", "judge", "judge_reason",
+                    "gold_chunk_ids2", "cov_type", "gold_rank"])
         for r in rows:
             p = prev.get(r["qid"], {})
             w.writerow([r["qid"], r["label"], r["status"], p.get("answerable_in_index", ""), r["_rule"],

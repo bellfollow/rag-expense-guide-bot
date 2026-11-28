@@ -20,6 +20,15 @@ judge_in/은 Q&A 원문과 매뉴얼 전문이 들어 있으니 커밋 대상이
 실행:
   py -3.12 eval/link_qna_chunks.py export --qdrant <qdrant_data 복사본>   # qdrant-client, .env 키 필요
   python   eval/link_qna_chunks.py import                                  # 표준 라이브러리만
+
+2차 판정 (1차가 N_cov인 행만): 6~15위 청크 10개로 다시 판정해 "근거가 인덱스에 있는데 top-5에 못 든 것"을 가린다.
+  export2 - 같은 question으로 top-15 검색, 6~15위로 eval/judge_in2/<qid>.md, 순위는 eval/judge_retrieved2.json(qid -> [{id, rank}]).
+            1차 Y 행의 gold_rank(supporting 중 최고 순위, 1~5)도 여기서 채운다.
+  import2 - eval/judge_out2/<qid>.json을 1차와 같은 check()로 검증(supporting ⊆ 6~15위, evidence substring).
+            cov_type: Y→retrieval_miss, N_cov→coverage_gap, ?(또는 검증 실패)→cov_unsure, N_ver→version_conflict.
+            supporting은 gold_chunk_ids2, 순위는 gold_rank(2차 Y만). 1차 컬럼(answerable_in_index, gold_chunk_ids)은 건드리지 않는다.
+  py -3.12 eval/link_qna_chunks.py export2 --qdrant <복사본>
+  python   eval/link_qna_chunks.py import2
 """
 import argparse
 import csv
@@ -32,7 +41,8 @@ from pathlib import Path
 
 POOL = Path("manual/QnA/qna_pool_labeled.csv")
 LABELS = Path("eval/labels_qna.csv")
-FIELDS = ["qid", "label", "status", "answerable_in_index", "note", "gold_chunk_ids", "art_match", "judge", "judge_reason"]
+FIELDS = ["qid", "label", "status", "answerable_in_index", "note", "gold_chunk_ids", "art_match", "judge", "judge_reason",
+          "gold_chunk_ids2", "cov_type", "gold_rank"]
 IN_SCOPE = {"사용기준", "혁신법", "시행령", "시행규칙", "표준지침"}
 
 ART = r"제\s?(\d+)\s?조(?:의\s?(\d+))?"
@@ -87,6 +97,10 @@ def chunk_has(text: str, law: str, article: str) -> bool:
 
 JUDGE_IN = Path("eval/judge_in")
 JUDGE_OUT = Path("eval/judge_out")
+JUDGE_IN2 = Path("eval/judge_in2")
+JUDGE_OUT2 = Path("eval/judge_out2")
+MANIFEST2 = Path("eval/judge_retrieved2.json")  # qid -> [{id, rank}] (6~15위)
+COV_TYPE = {"Y": "retrieval_miss", "N_cov": "coverage_gap", "?": "cov_unsure", "N_ver": "version_conflict"}
 JUDGE_HUMAN = Path("eval/judge_human")  # 사람이 고친 판정. 있으면 judge_out보다 우선, 같은 스키마·검증
 MANIFEST = Path("eval/judge_retrieved.json")  # qid -> {"retrieved": [chunk id x5]} — 읽는 쪽 검증 기준
 VERDICTS = ("Y", "N_cov", "N_ver", "?")
@@ -118,6 +132,10 @@ MD = """# {qid}
 
 {{"supporting": ["<chunk id>", "..."], "verdict": "Y | N_cov | N_ver | ?", "evidence": "<청크에서 그대로 복사한 문장 1개>"}}
 """
+
+# 2차 템플릿: 1차와 같고 청크 수·경로만 다르다
+MD2 = (MD.replace("청크 5개", "청크 10개").replace("## 청크 (top-5)", "## 청크 (6~15위)")
+         .replace("judge_out/", "judge_out2/").replace("위 5개 청크", "위 10개 청크"))
 
 
 def load_chunks(c) -> list[tuple[str, str]]:
@@ -167,7 +185,7 @@ def export(args) -> None:
     pool = {r["qid"]: r for r in csv.DictReader(POOL.open(encoding="utf-8-sig", newline=""))}
     rows = read_labels()
     targets = casebook_rows(rows, pool)
-    vecs = embed_texts([pool[r["qid"]]["question"] for r in targets])  # /search와 같은 임베딩(질의용)
+    vecs = [embed_texts([pool[r["qid"]]["question"]])[0] for r in targets]  # 1개씩 — /search와 같은 방식(배치는 점수가 미세하게 달라진다)
     JUDGE_IN.mkdir(exist_ok=True)
     JUDGE_OUT.mkdir(exist_ok=True)
     manifest = {}
@@ -258,6 +276,77 @@ def import_(args) -> None:
     print(f"judge_out 없음 {len(missing)}건", missing[:10], "..." if len(missing) > 10 else "", file=sys.stderr)
 
 
+def export2(args) -> None:
+    from dotenv import load_dotenv
+    root = Path(__file__).resolve().parent.parent
+    load_dotenv(root / ".env")
+    os.environ["QDRANT_PATH"] = args.qdrant
+    sys.path.insert(0, str(root))
+    from embeddings import embed_texts, search
+
+    pool = {r["qid"]: r for r in csv.DictReader(POOL.open(encoding="utf-8-sig", newline=""))}
+    rows = read_labels()
+    manifest = json.loads(MANIFEST.read_text(encoding="utf-8"))
+    targets = [r for r in casebook_rows(rows, pool) if r["answerable_in_index"] == "N_cov"]
+    vecs = [embed_texts([pool[r["qid"]]["question"]])[0] for r in targets]  # 1개씩 — /search와 같은 방식
+    JUDGE_IN2.mkdir(exist_ok=True)
+    JUDGE_OUT2.mkdir(exist_ok=True)
+    manifest2, drift = {}, []
+    for r, v in zip(targets, vecs):
+        qid, p = r["qid"], pool[r["qid"]]
+        hits = search(v, top_k=20)
+        top5 = manifest[qid]["retrieved"]
+        if [str(h.id) for h in hits[:5]] != top5:
+            drift.append(qid)  # 배치 임베딩이 미세하게 달라 1차 때와 순서/구성이 바뀜
+        # 1차 top-5는 고정하고 나머지에서 순서대로 10개 — 6~15위가 1차 top-5와 겹치지 않게 한다
+        rest = [h for h in hits if str(h.id) not in top5][:10]
+        blocks = "\n\n".join(f'<chunk id="{h.id}">\n{h.payload["content"]}\n</chunk>' for h in rest)
+        (JUDGE_IN2 / f"{qid}.md").write_text(MD2.format(qid=qid, q=p["question"], a=p["short_answer"], chunks=blocks),
+                                             encoding="utf-8", newline="\n")
+        manifest2[qid] = [{"id": str(h.id), "rank": i} for i, h in enumerate(rest, 6)]
+    MANIFEST2.write_text(json.dumps(manifest2, ensure_ascii=False, indent=1) + "\n", encoding="utf-8", newline="\n")
+    for r in rows:  # 1차 Y: supporting 중 가장 높은 순위(1~5)
+        if r["answerable_in_index"] == "Y" and r["qid"] in manifest:
+            ret = manifest[r["qid"]]["retrieved"]
+            ranks = [ret.index(i) + 1 for i in r["gold_chunk_ids"].split(";") if i in ret]
+            r["gold_rank"] = str(min(ranks)) if ranks else ""
+    write_labels(rows)
+    dist = Counter(r["gold_rank"] for r in rows if r["answerable_in_index"] == "Y")
+    print(f"export2 대상(1차 N_cov) {len(targets)}건 -> {JUDGE_IN2}/, {MANIFEST2}", file=sys.stderr)
+    print("1차 Y gold_rank 분포", dict(sorted(dist.items())), file=sys.stderr)
+    print(f"검색 top-5가 1차와 달라진 qid {len(drift)}건(1차 top-5를 기준으로 고정, 순위는 그 뒤로 매김)", drift, file=sys.stderr)
+
+
+def import2(args) -> None:
+    out_dir = Path(args.judge_out)
+    manifest2 = json.loads(MANIFEST2.read_text(encoding="utf-8"))
+    rows = read_labels()
+    flagged, missing, dist = [], [], Counter()
+    for r in rows:
+        qid = r["qid"]
+        if qid not in manifest2:
+            continue
+        f = out_dir / f"{qid}.json"
+        if not f.exists():
+            missing.append(qid)
+            continue
+        ranks = {x["id"]: x["rank"] for x in manifest2[qid]}
+        md = JUDGE_IN2 / f"{qid}.md"
+        texts = dict(CHUNK_RE.findall(md.read_text(encoding="utf-8"))) if md.exists() else {}
+        try:
+            verdict, sup, _ = check(json.loads(f.read_text(encoding="utf-8")), list(ranks), texts)
+        except (ValueError, json.JSONDecodeError) as e:
+            flagged.append((qid, "bad_json: " + str(e) if isinstance(e, json.JSONDecodeError) else str(e)))
+            verdict, sup = "?", []
+        r["cov_type"], r["gold_chunk_ids2"] = COV_TYPE[verdict], ";".join(sup)
+        r["gold_rank"] = str(min(ranks[i] for i in sup)) if verdict == "Y" else ""
+        dist[r["cov_type"]] += 1
+    write_labels(rows)
+    print("cov_type", dict(dist), file=sys.stderr)
+    print(f"검증에 걸려 cov_unsure가 된 qid {len(flagged)}건:", *(f"\n  {q}: {why}" for q, why in flagged), file=sys.stderr)
+    print(f"judge_out2 없음 {len(missing)}건", missing[:10], "..." if len(missing) > 10 else "", file=sys.stderr)
+
+
 def main() -> None:
     ap = argparse.ArgumentParser()
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -265,8 +354,12 @@ def main() -> None:
     e.add_argument("--qdrant", required=True)
     i = sub.add_parser("import", help="eval/judge_out/<qid>.json을 검증해서 labels_qna.csv에 반영")
     i.add_argument("--judge-out", default=str(JUDGE_OUT))
+    e2 = sub.add_parser("export2", help="1차 N_cov 행만 6~15위로 eval/judge_in2/<qid>.md 생성, 1차 Y gold_rank 채움")
+    e2.add_argument("--qdrant", required=True)
+    i2 = sub.add_parser("import2", help="eval/judge_out2/<qid>.json을 검증해서 cov_type/gold_rank/gold_chunk_ids2 반영")
+    i2.add_argument("--judge-out", default=str(JUDGE_OUT2))
     args = ap.parse_args()
-    {"export": export, "import": import_}[args.cmd](args)
+    {"export": export, "import": import_, "export2": export2, "import2": import2}[args.cmd](args)
 
 
 if __name__ == "__main__":
