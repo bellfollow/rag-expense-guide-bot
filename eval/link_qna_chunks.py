@@ -102,6 +102,7 @@ JUDGE_OUT2 = Path("eval/judge_out2")
 MANIFEST2 = Path("eval/judge_retrieved2.json")  # qid -> [{id, rank}] (6~15위)
 COV_TYPE = {"Y": "retrieval_miss", "N_cov": "coverage_gap", "?": "cov_unsure", "N_ver": "version_conflict"}
 JUDGE_HUMAN = Path("eval/judge_human")  # 사람이 고친 판정. 있으면 judge_out보다 우선, 같은 스키마·검증
+JUDGE_HUMAN2 = Path("eval/judge_human2")  # 2차용. 있으면 judge_out2보다 우선, supporting은 6~15위 안이어야 함
 MANIFEST = Path("eval/judge_retrieved.json")  # qid -> {"retrieved": [chunk id x5]} — 읽는 쪽 검증 기준
 VERDICTS = ("Y", "N_cov", "N_ver", "?")
 JUDGE_NAME = "neon"
@@ -287,11 +288,12 @@ def export2(args) -> None:
     pool = {r["qid"]: r for r in csv.DictReader(POOL.open(encoding="utf-8-sig", newline=""))}
     rows = read_labels()
     manifest = json.loads(MANIFEST.read_text(encoding="utf-8"))
-    targets = [r for r in casebook_rows(rows, pool) if r["answerable_in_index"] == "N_cov"]
+    only = set(args.only or [])  # 지정하면 그 qid만(1차 판정 대기 중이어도), 기존 judge_retrieved2.json에 병합, 다른 행은 안 건드린다
+    targets = [r for r in casebook_rows(rows, pool) if (r["qid"] in only if only else r["answerable_in_index"] == "N_cov")]
     vecs = [embed_texts([pool[r["qid"]]["question"]])[0] for r in targets]  # 1개씩 — /search와 같은 방식
     JUDGE_IN2.mkdir(exist_ok=True)
     JUDGE_OUT2.mkdir(exist_ok=True)
-    manifest2, drift = {}, []
+    manifest2, drift = (json.loads(MANIFEST2.read_text(encoding="utf-8")) if only else {}), []
     for r, v in zip(targets, vecs):
         qid, p = r["qid"], pool[r["qid"]]
         hits = search(v, top_k=20)
@@ -305,12 +307,13 @@ def export2(args) -> None:
                                              encoding="utf-8", newline="\n")
         manifest2[qid] = [{"id": str(h.id), "rank": i} for i, h in enumerate(rest, 6)]
     MANIFEST2.write_text(json.dumps(manifest2, ensure_ascii=False, indent=1) + "\n", encoding="utf-8", newline="\n")
-    for r in rows:  # 1차 Y: supporting 중 가장 높은 순위(1~5)
+    for r in ([] if only else rows):  # 1차 Y: supporting 중 가장 높은 순위(1~5)
         if r["answerable_in_index"] == "Y" and r["qid"] in manifest:
             ret = manifest[r["qid"]]["retrieved"]
             ranks = [ret.index(i) + 1 for i in r["gold_chunk_ids"].split(";") if i in ret]
             r["gold_rank"] = str(min(ranks)) if ranks else ""
-    write_labels(rows)
+    if not only:
+        write_labels(rows)
     dist = Counter(r["gold_rank"] for r in rows if r["answerable_in_index"] == "Y")
     print(f"export2 대상(1차 N_cov) {len(targets)}건 -> {JUDGE_IN2}/, {MANIFEST2}", file=sys.stderr)
     print("1차 Y gold_rank 분포", dict(sorted(dist.items())), file=sys.stderr)
@@ -321,12 +324,15 @@ def import2(args) -> None:
     out_dir = Path(args.judge_out)
     manifest2 = json.loads(MANIFEST2.read_text(encoding="utf-8"))
     rows = read_labels()
-    flagged, missing, dist = [], [], Counter()
+    flagged, missing, dist, human = [], [], Counter(), []
     for r in rows:
         qid = r["qid"]
         if qid not in manifest2:
             continue
         f = out_dir / f"{qid}.json"
+        if (JUDGE_HUMAN2 / f"{qid}.json").exists():
+            f = JUDGE_HUMAN2 / f"{qid}.json"
+            human.append(qid)
         if not f.exists():
             missing.append(qid)
             continue
@@ -343,6 +349,7 @@ def import2(args) -> None:
         dist[r["cov_type"]] += 1
     write_labels(rows)
     print("cov_type", dict(dist), file=sys.stderr)
+    print(f"judge_human2 적용 {len(human)}건", human, file=sys.stderr)
     print(f"검증에 걸려 cov_unsure가 된 qid {len(flagged)}건:", *(f"\n  {q}: {why}" for q, why in flagged), file=sys.stderr)
     print(f"judge_out2 없음 {len(missing)}건", missing[:10], "..." if len(missing) > 10 else "", file=sys.stderr)
 
@@ -356,6 +363,7 @@ def main() -> None:
     i.add_argument("--judge-out", default=str(JUDGE_OUT))
     e2 = sub.add_parser("export2", help="1차 N_cov 행만 6~15위로 eval/judge_in2/<qid>.md 생성, 1차 Y gold_rank 채움")
     e2.add_argument("--qdrant", required=True)
+    e2.add_argument("--only", nargs="+", help="이 qid만 만들고 judge_retrieved2.json에 병합")
     i2 = sub.add_parser("import2", help="eval/judge_out2/<qid>.json을 검증해서 cov_type/gold_rank/gold_chunk_ids2 반영")
     i2.add_argument("--judge-out", default=str(JUDGE_OUT2))
     args = ap.parse_args()

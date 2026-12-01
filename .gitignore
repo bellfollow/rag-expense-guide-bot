@@ -57,3 +57,6 @@ PROJECT_STATE_draft.md
 STATE_DELTA_*.md
 eval/judge_in/
 eval/judge_in2/
+
+# 사례집 원문(해설) 포함 검토표
+eval/review_unsure.md
