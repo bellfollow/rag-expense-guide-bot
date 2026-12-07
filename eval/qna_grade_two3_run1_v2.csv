@@ -1,0 +1,8 @@
+qid,bucket,resp_type,type_ok,correct,outcome
+cb001,answerable,A,1,O,맞음
+cb002,answerable,A,1,O,맞음
+cb003,answerable,A,1,O,맞음
+cb004,answerable,C,1,O,맞음
+cb005,answerable,C,1,O,맞음
+cb006,answerable,C,1,O,맞음
+cb007,ambiguous,A,0,O,맞음

@@ -17,7 +17,7 @@ WORKDIR /app
 
 COPY --from=builder /install /usr/local
 
-COPY app.py config.py chunking.py embeddings.py pipeline.py ./
+COPY app.py config.py chunking.py embeddings.py pipeline.py bimok_definitions.md ./
 COPY static ./static
 COPY qdrant_data ./qdrant_data
 

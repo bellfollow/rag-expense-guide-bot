@@ -28,7 +28,7 @@ Expert in document data extraction and Markdown conversion.
 )
 
 GEMINI_CHAT_MODEL = genai.GenerativeModel(
-    model_name="gemini-3.1-flash-lite-preview",
+    model_name=os.getenv("GEMINI_CHAT_MODEL_NAME", "gemini-3.1-flash-lite-preview"),  # 실험용 교체: 12-03 모델 비교
     system_instruction="""
 # Role
 국가연구개발혁신법 매뉴얼 기반 연구비 집행 컴플라이언스 어시스턴트.

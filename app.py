@@ -392,9 +392,9 @@ async def search_documents(query: str, top_k: int = 5, task: str = "retrieval.qu
 
 
 @app.post("/chat")
-async def chat_endpoint(query: str = Form(...), top_k: int = Form(5)):
+async def chat_endpoint(query: str = Form(...), top_k: int = Form(5), mode: str = Form("baseline")):
     try:
-        return await pipeline_chat(query, top_k=top_k)
+        return await pipeline_chat(query, top_k=top_k, mode=mode)
     except RuntimeError as e:
         _raise_if_quota(e)
         raise HTTPException(status_code=502, detail=str(e))

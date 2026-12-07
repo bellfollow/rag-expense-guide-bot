@@ -202,7 +202,31 @@ async def process_pdf(file_content: bytes, filename: str, raw_markdown: str | No
 
 # ── RAG Q&A ──────────────────────────────────────────────────
 
-async def chat(query: str, top_k: int = 5) -> dict:
+BIMOK_DEFS = Path(__file__).with_name("bimok_definitions.md").read_text(encoding="utf-8")
+BIMOK_SECTIONS = {  # 비목명 -> 정의 블록("## 비목 (p.N)" 아래 원문)
+    b.split("\n", 1)[0].split(" (p.")[0]: b.split("\n", 1)[1].strip()
+    for b in BIMOK_DEFS.split("\n## ")[1:]
+}
+BIMOK_NONE = "해당 없음"
+
+
+def classify_bimok(query: str) -> dict:
+    """질문이 다루는 비목 1개를 고른다(허용 여부 판단은 하지 않음). 실험 결과: eval/classify_bimok.py 90%."""
+    prompt = (
+        f"아래는 국가연구개발사업 연구개발비의 비목별 사용용도 정의다.\n\n{BIMOK_DEFS}\n\n[질문]\n{query}\n\n"
+        "[지시] 이 질문이 다루는 비용·사안이 위 정의 중 어느 비목에 속하는지 하나만 골라라. "
+        "사용이 허용되는지는 판단하지 말고, 질문이 다루는 비용이 어느 비목의 범위인지만 골라라. "
+        "질문에 나온 물건이나 활동의 이름이 정의에 그대로 없어도, 그 성격이 정의에 포함되면 그 비목을 골라라. "
+        f"어느 비목과도 관련이 없으면 \"{BIMOK_NONE}\"을 골라라.\n"
+        f'JSON 한 줄로만 답하라: {{"bimok": "<{" | ".join([*BIMOK_SECTIONS, BIMOK_NONE])} 중 하나>", "reason": "<한 문장>"}}'
+    )
+    cfg = genai.types.GenerationConfig(temperature=0.0, response_mime_type="application/json")
+    j = json.loads(GEMINI_CHAT_MODEL.generate_content(prompt, generation_config=cfg).text)
+    return {"bimok": j.get("bimok", BIMOK_NONE).replace("･", "·").replace("․", "·"), "reason": j.get("reason", "")}
+
+
+async def chat(query: str, top_k: int = 5, mode: str = "baseline") -> dict:
+    """mode="twostage"(실험): 비목을 먼저 판정하고 그 비목의 사용용도 정의를 참고 문서에 더해 답한다."""
     query_vector = embed_texts([query], task="retrieval.query")[0]
     hits = search(query_vector, top_k=top_k)
 
@@ -227,13 +251,47 @@ async def chat(query: str, top_k: int = 5) -> dict:
         })
 
     context = "\n\n---\n\n".join(context_blocks)
-    prompt = (
-        f"[참고 문서]\n{context}\n\n"
-        f"[질문]\n{query}\n\n"
-        "[지시] 위 참고 문서만 근거로 답하라. 문서에 없으면 없다고 말하라. 답변 끝에 근거 출처를 표기하라."
-    )
+    instruction = "[지시] 위 참고 문서만 근거로 답하라. 문서에 없으면 없다고 말하라. 답변 끝에 근거 출처를 표기하라."
+    bimok = None
+    if mode in ("twostage", "twostage2", "twostage3"):
+        bimok = classify_bimok(query)
+        if mode == "twostage3" and bimok["bimok"] in BIMOK_SECTIONS:
+            # twostage3(12-02) = twostage2 + 비목 사용기준 추가 검색: 제한·허용 조항이 top-5 밖에 있던 오답(cb039 11위 등) 대응
+            seen = {h.id for h in hits}
+            extra = [h for h in search(embed_texts([f"{bimok['bimok']} 사용기준 {query}"], task="retrieval.query")[0], top_k=8)
+                     if h.id not in seen][:3]
+            for h in extra:
+                p = h.payload
+                context += (f"\n\n---\n\n[문서 {len(sources)+1}] (출처: {p['source_file']} [{p.get('doc_tier_label', '미분류 문서')}] "
+                            f"/ {p.get('title','')}, 비목 사용기준 추가검색)\n{p['content']}")
+                sources.append({"score": round(h.score, 4), "source_file": p["source_file"], "title": p.get("title", ""),
+                                "chunk_index": p.get("chunk_index"), "doc_tier": p.get("doc_tier", "unknown"),
+                                "doc_tier_label": p.get("doc_tier_label", "미분류 문서")})
+        if bimok["bimok"] in BIMOK_SECTIONS:
+            context += (f"\n\n---\n\n[비목 정의] (출처: national_eval_rule.pdf / {bimok['bimok']} 사용용도)\n"
+                        f"{BIMOK_SECTIONS[bimok['bimok']]}")
+            # twostage2(12-02): 새로 틀린 8건 중 5건이 근거 없는 '불가' 단정 → 불가는 직접 금지 문장 인용 시만, 인용 먼저
+            instruction = (
+                "[지시] 위 참고 문서만 근거로 답하라. 아래 순서를 지켜라.\n"
+                "1) 근거: 질문에 답하는 데 쓸 문장을 참고 문서나 [비목 정의]에서 그대로 인용하고, "
+                "각 문장이 질문의 상황을 직접 다루는지(같은 대상·같은 행위인지) 한 줄로 확인하라. 직접 다루지 않는 문장은 결론에 쓰지 마라.\n"
+                "2) 결론: 질문에 나온 물건·활동의 이름이 문서에 그대로 없더라도 그 성격이 [비목 정의]나 사용용도 정의에 포함되면 "
+                "사용 가능하다고 판단할 수 있다. 정의는 '포함되는지' 판단에만 쓴다. "
+                "'불가'는 질문의 상황을 직접 금지하는 문장을 1)에서 인용했을 때만 쓴다. 비슷하지만 다른 상황의 금지 조항으로 불가를 추론하지 마라. "
+                "직접 근거가 없으면 문서에서 확인되지 않는다고 말하라.\n"
+                "답변 끝에 근거 출처를 표기하라."
+            ) if mode in ("twostage2", "twostage3") else (
+                "[지시] 위 참고 문서만 근거로 답하라. 질문에 나온 물건·활동의 이름이 문서에 그대로 없더라도, "
+                "그 성격이 [비목 정의]나 참고 문서의 사용용도 정의에 포함되면 그 정의 문장을 근거로 판단하여 답하라"
+                "(예: '연구개발과제 수행에 필요한 경우 ○○비로 사용 가능'). 이때 어느 정의 문장에 포함된다고 보았는지 밝혀라. "
+                "정의에도 문서에도 판단 근거가 없으면 없다고 말하라. 답변 끝에 근거 출처를 표기하라."
+            )
+    prompt = f"[참고 문서]\n{context}\n\n[질문]\n{query}\n\n{instruction}"
     response = GEMINI_CHAT_MODEL.generate_content(prompt, generation_config=GEMINI_CONFIG)
-    return {"query": query, "answer": response.text, "sources": sources}
+    out = {"query": query, "answer": response.text, "sources": sources, "model": GEMINI_CHAT_MODEL.model_name}
+    if bimok:
+        out["bimok"] = bimok
+    return out
 
 
 # ── 영수증 비목분류 ──────────────────────────────────────────

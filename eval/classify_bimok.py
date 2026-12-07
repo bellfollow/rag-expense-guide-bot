@@ -18,7 +18,7 @@ a = p.parse_args()
 
 load_dotenv(".env")
 genai.configure(api_key=os.environ["GEMINI_API_KEY"])
-defs = Path("eval/bimok_definitions.md").read_text(encoding="utf-8")
+defs = Path("bimok_definitions.md").read_text(encoding="utf-8")
 names = [l[3:].split(" (p.")[0] for l in defs.splitlines() if l.startswith("## ")]
 labels = names + [NONE]
 norm = lambda s: s.replace("․", "·").replace("･", "·")  # 사례집은 '연구시설․장비비'

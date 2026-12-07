@@ -14,6 +14,7 @@ services:
     environment:
       - GEMINI_API_KEY=${GEMINI_API_KEY}
       - JINA_API_KEY=${JINA_API_KEY}
+      - GEMINI_CHAT_MODEL_NAME=${GEMINI_CHAT_MODEL_NAME:-gemini-3.1-flash-lite-preview}
       - PYTHONUNBUFFERED=1
       - QDRANT_PATH=/app/qdrant_data
       - ENABLE_ADMIN_ENDPOINTS=${ENABLE_ADMIN_ENDPOINTS:-0}
@@ -26,5 +27,6 @@ services:
       - ./pipeline.py:/app/pipeline.py
       - ./static:/app/static
       - ./validate_conversion.py:/app/validate_conversion.py
+      - ./bimok_definitions.md:/app/bimok_definitions.md
       - ./manual:/app/manual
     command: uvicorn app:app --host 0.0.0.0 --port 5000 --reload

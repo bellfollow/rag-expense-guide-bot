@@ -60,3 +60,7 @@ eval/judge_in2/
 
 # 사례집 원문(해설) 포함 검토표
 eval/review_unsure.md
+
+# 외부 채점용 묶음/결과 (사례집 원문 포함 — 커밋 금지)
+eval/grade_in/
+eval/grade_out/
