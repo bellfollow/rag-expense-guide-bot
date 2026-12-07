@@ -14,7 +14,7 @@ from config import (
     SETTLEMENT_CAP_RULES, ABSOLUTE_CAP_RULES, PROHIBITION_MARKERS,
 )
 from chunking import clean_markdown, select_and_chunk, filter_chunks, extract_section_title
-from embeddings import embed_texts, delete_chunks_for_file, store_chunks, search, get_stored_files, set_doc_tier_for_file
+from embeddings import embed_texts, delete_chunks_for_file, store_chunks, search, hybrid_search, get_stored_files, set_doc_tier_for_file
 
 RECEIPT_MIME_TYPES = {
     ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png",
@@ -228,7 +228,7 @@ def classify_bimok(query: str) -> dict:
 async def chat(query: str, top_k: int = 5, mode: str = "baseline") -> dict:
     """mode="twostage"(실험): 비목을 먼저 판정하고 그 비목의 사용용도 정의를 참고 문서에 더해 답한다."""
     query_vector = embed_texts([query], task="retrieval.query")[0]
-    hits = search(query_vector, top_k=top_k)
+    hits = hybrid_search(query, query_vector, top_k=top_k)  # 12-07 의미 → RRF(의미+BM25)
 
     if not hits:
         return {"query": query, "answer": "참고 문서에서 검색 결과가 없습니다.", "sources": []}
