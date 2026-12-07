@@ -85,6 +85,13 @@ st = lambda x: set() if x == "-" else set(x.split(";"))
 rd = lambda f: [[x.strip() for x in l.split("|")] for l in open(HERE / "labels" / f, encoding="utf-8-sig") if l.strip()]
 K = {r[0]: st(r[1]) for r in rd("retrieval_core.txt")} | {r[0]: st(r[2]) for r in rd("retrieval_dev_questions2.txt")}
 ev = [d for d in K if K[d]]
+B = {r[0]: st(r[1]) for r in rd("retrieval_dev.txt")} | {r[0]: st(r[1]) for r in rd("retrieval_dev_questions2.txt")}  # 근거 조각 전부(너그러운 지표)
+EX = HERE / "labels" / "retrieval_clean_extra.txt"  # export_clean_extra.py 추가 판정. 새 조각 판정만 더하고 기존 라벨은 그대로 둔다
+if EX.exists():
+    for d, b, c in rd(EX.name):
+        K[d] |= st(c)  # 앵커는 원래 K에 있으므로 합집합이면 새 조각 핵심만 늘어난다
+        B[d] |= st(b)
+    print("추가 판정 반영:", EX.name)
 
 cc = {j["did"]: j["clean"] for j in map(json.loads, open(CACHE, encoding="utf-8"))} if CACHE.exists() else {}
 todo = {d: Q[d] for d in ev if d not in cc}
@@ -96,14 +103,19 @@ for i in range(0, len(todo), 50):  # 50건씩 저장
         f.writelines(json.dumps({"did": d, "q": part[d], "clean": o[d]}, ensure_ascii=False) + "\n" for d in o)
     cc |= o
 
-vec = []
-for i in range(0, len(ev), 64):
-    vec += embed([cc[d] for d in ev[i:i + 64]])
-CL = {}
-for d, v in zip(ev, vec):
-    s = bm25(docs, cc[d])
-    CL[d] = {"sem": [str(h.id) for h in cli.search("documents", query_vector=v, limit=15)],
-             "bm25": [str(pts[i].id) for i in sorted(range(len(pts)), key=lambda i: -s[i])[:15]]}
+CF = HERE / "candidates_clean.jsonl"  # 정리 질의 검색 결과. 있으면 재사용(추가 판정한 풀과 같은 결과로 채점해야 하므로)
+if CF.exists():
+    CL = {j["did"]: j for j in map(json.loads, open(CF))}
+else:
+    vec = []
+    for i in range(0, len(ev), 64):
+        vec += embed([cc[d] for d in ev[i:i + 64]])
+    CL = {}
+    for d, v in zip(ev, vec):
+        s = bm25(docs, cc[d])
+        CL[d] = {"sem": [str(h.id) for h in cli.search("documents", query_vector=v, limit=15)],
+                 "bm25": [str(pts[i].id) for i in sorted(range(len(pts)), key=lambda i: -s[i])[:15]]}
+    CF.write_text("".join(json.dumps({"did": d, **CL[d]}) + "\n" for d in ev), encoding="utf-8")
 
 
 def rrf(*lists, k=60):
@@ -120,12 +132,16 @@ M = {"의미(원)": lambda d: CA[d]["sem"], "RRF(원)": lambda d: rrf(CA[d]["sem
      "RRF(원+정리 4개)": lambda d: rrf(CA[d]["sem"], CA[d]["bm25"], CL[d]["sem"], CL[d]["bm25"]),
      "RRF(원 의미+정리 BM25)": lambda d: rrf(CA[d]["sem"], CL[d]["bm25"])}
 hit = lambda d, f, k: bool(K[d] & {code[u] for u in f(d)[:k]})
+hitB = lambda d, f, k: bool(B[d] & {code[u] for u in f(d)[:k]})
 groups = sorted({sty[d] for d in ev})
 print("집단:", ", ".join(f"{g} {sum(sty[d] == g for d in ev)}" for g in groups))
 for k in (5, 3):
     print(f"\n[핵심 조각 top{k}] 평가 {len(ev)}")
     for m, f in M.items():
         print(f" {m:20} 전체 {sum(hit(d, f, k) for d in ev):3} | " + " | ".join(f"{g} {sum(hit(d, f, k) for d in ev if sty[d] == g)}" for g in groups))
+print("\n[근거 조각(너그러운) top5]")
+for m, f in M.items():
+    print(f" {m:20} 전체 {sum(hitB(d, f, 5) for d in ev):3} | " + " | ".join(f"{g} {sum(hitB(d, f, 5) for d in ev if sty[d] == g)}" for g in groups))
 for base in ("의미(원)", "RRF(원)"):
     for m in M:
         if m == base:
@@ -136,4 +152,4 @@ for base in ("의미(원)", "RRF(원)"):
         pv = min(1, 2 * sum(comb(n, i) for i in range(max(w, l), n + 1)) / 2 ** n) if n else 1
         print(f" top5 {m} vs {base}: 이김 {w}, 짐 {l}, p={pv:.3f}")
 out = sum(u not in set(CA[d]["cand"]) for d in ev for u in M["RRF(정리)"](d)[:5])
-print(f"\nRRF(정리) top5 중 라벨 풀 밖 조각 {out}/{len(ev) * 5} (이 조각은 판정 안 됨 -> 놓침으로 계산)")
+print(f"\nRRF(정리) top5 중 원 질문 후보 풀 밖 조각 {out}/{len(ev) * 5}" + (" (추가 판정 반영됨)" if EX.exists() else " (판정 안 됨 -> 놓침으로 계산)"))
