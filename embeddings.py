@@ -139,13 +139,18 @@ def bm25_search(query: str, top_k: int = 15, k1: float = 1.5, b: float = 0.75) -
     return [ids[i] for i in sorted(range(n), key=lambda i: -scores[i])[:top_k]]
 
 
-def hybrid_search(query: str, query_vector: list[float], top_k: int = 5, pool: int = 15, k: int = 60) -> list:
+def hybrid_search(query: str, query_vector: list[float], top_k: int = 5, pool: int = 15, k: int = 60,
+                  extra: list[tuple[str, list[float]]] = ()) -> list:
     """의미 검색 top-pool과 BM25 top-pool을 RRF(1/(k+순위))로 합친다.
     dev 세트 200건 핵심 조각 top5: 의미 158 → RRF 168 (eval/retrieval_dev/rerank_eval.py).
-    반환은 search()와 같은 ScoredPoint(score는 코사인 유사도), 순서는 RRF 순."""
+    extra: 같은 질문의 다른 표현(정리한 질의 등) (텍스트, 벡터). 각각의 의미·BM25 순위도 같이 합친다.
+    반환은 search()와 같은 ScoredPoint(score는 원 질의 벡터와의 코사인 유사도), 순서는 RRF 순."""
     sem = search(query_vector, top_k=pool)
+    lists = [[str(h.id) for h in sem], bm25_search(query, top_k=pool)]
+    for q, v in extra:
+        lists += [[str(h.id) for h in search(v, top_k=pool)], bm25_search(q, top_k=pool)]
     fused = {}
-    for ranked in ([str(h.id) for h in sem], bm25_search(query, top_k=pool)):
+    for ranked in lists:
         for r, pid in enumerate(ranked):
             fused[pid] = fused.get(pid, 0) + 1 / (k + r + 1)
     top = sorted(fused, key=lambda pid: -fused[pid])[:top_k]

@@ -7,7 +7,7 @@ from pathlib import Path
 import google.generativeai as genai
 
 from config import (
-    GEMINI_CONVERT_MODEL, GEMINI_CHAT_MODEL, GEMINI_CONFIG, qdrant_client,
+    GEMINI_CONVERT_MODEL, GEMINI_CHAT_MODEL, GEMINI_CONFIG, GEMINI_QUERY_CLEAN_MODEL, qdrant_client,
     GEMINI_RECEIPT_EXTRACT_MODEL, GEMINI_RECEIPT_CLASSIFY_MODEL, GEMINI_RECEIPT_COMPLIANCE_MODEL,
     GEMINI_DOC_MATCH_MODEL,
     GEMINI_DOC_TIER_MODEL, DEFAULT_DOC_TIER, get_doc_tier_override, build_doc_tier,
@@ -225,10 +225,34 @@ def classify_bimok(query: str) -> dict:
     return {"bimok": j.get("bimok", BIMOK_NONE).replace("･", "·").replace("․", "·"), "reason": j.get("reason", "")}
 
 
+CLEAN_PROMPT = """다음은 국가 연구개발비 규정에 대해 사용자가 쓴 질문이다. 검색에 쓰도록 군더더기를 걷어 내라.
+- 인사말, 사연, 감정 표현, 반복, 잡담은 지운다.
+- 누가(대상·신분), 무엇을(비목·물품·행위), 얼마·언제(금액·기간), 어떤 조건(사업 종류, 기관 유형, 예외 상황)은 하나도 빠뜨리지 않는다.
+- 규정 용어로 바꾸거나 질문에 없는 정보를 덧붙이지 않는다.
+정리한 질문 한 문장만 출력한다.
+
+질문: """  # eval/retrieval_dev/clean_eval.py PROMPT와 같아야 함
+
+
+def clean_query(query: str) -> str | None:
+    """검색용 질의 정리. 실패하거나 원문과 같으면 None(원 질문만으로 검색)."""
+    try:
+        r = GEMINI_QUERY_CLEAN_MODEL.generate_content(
+            CLEAN_PROMPT + query, generation_config=genai.types.GenerationConfig(temperature=0.0, max_output_tokens=512))
+        q = r.text.strip()
+    except Exception as e:
+        print(f"⚠️ 질의 정리 실패, 원 질문만 사용: {e}")
+        return None
+    return q if q and q != query else None
+
+
 async def chat(query: str, top_k: int = 5, mode: str = "baseline") -> dict:
     """mode="twostage"(실험): 비목을 먼저 판정하고 그 비목의 사용용도 정의를 참고 문서에 더해 답한다."""
-    query_vector = embed_texts([query], task="retrieval.query")[0]
-    hits = hybrid_search(query, query_vector, top_k=top_k)  # 12-07 의미 → RRF(의미+BM25)
+    cleaned = clean_query(query)
+    vecs = embed_texts([query] + ([cleaned] if cleaned else []), task="retrieval.query")
+    query_vector = vecs[0]
+    # 12-07: 의미 → RRF(의미+BM25) → 원 질문 + 정리 질의 4개 순위 RRF (dev 핵심 top5 158 → 168 → 175)
+    hits = hybrid_search(query, query_vector, top_k=top_k, extra=[(cleaned, vecs[1])] if cleaned else [])
 
     if not hits:
         return {"query": query, "answer": "참고 문서에서 검색 결과가 없습니다.", "sources": []}
@@ -288,7 +312,7 @@ async def chat(query: str, top_k: int = 5, mode: str = "baseline") -> dict:
             )
     prompt = f"[참고 문서]\n{context}\n\n[질문]\n{query}\n\n{instruction}"
     response = GEMINI_CHAT_MODEL.generate_content(prompt, generation_config=GEMINI_CONFIG)
-    out = {"query": query, "answer": response.text, "sources": sources, "model": GEMINI_CHAT_MODEL.model_name}
+    out = {"query": query, "answer": response.text, "sources": sources, "model": GEMINI_CHAT_MODEL.model_name, "search_query": cleaned}
     if bimok:
         out["bimok"] = bimok
     return out

@@ -384,6 +384,9 @@ GEMINI_DOC_MATCH_MODEL = genai.GenerativeModel(
 """,
 )
 
+# 검색 질의 정리(군더더기 제거). 12-07 dev 실험(eval/retrieval_dev/clean_eval.py)과 같은 모델, 시스템 지시 없음
+GEMINI_QUERY_CLEAN_MODEL = genai.GenerativeModel(model_name="gemini-3.5-flash-lite")
+
 GEMINI_CONFIG = genai.types.GenerationConfig(temperature=0.0, max_output_tokens=65536)
 
 QDRANT_PATH = os.getenv("QDRANT_PATH", "")
