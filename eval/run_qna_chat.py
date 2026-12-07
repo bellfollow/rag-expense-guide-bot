@@ -30,7 +30,7 @@ with a.out.open("a", encoding="utf-8", newline="\n") as f:
             res.raise_for_status()
             j = res.json()
             row = {"qid": r["qid"], "bucket": r["bucket"], "answer": j["answer"],
-                   "sources": [s["chunk_index"] for s in j["sources"]], "model": j.get("model"), "search_query": j.get("search_query"), **({"bimok": j["bimok"]} if "bimok" in j else {})}
+                   "sources": [s["chunk_index"] for s in j["sources"]], "source_files": [s["source_file"] for s in j["sources"]], "model": j.get("model"), "search_query": j.get("search_query"), **({"bimok": j["bimok"]} if "bimok" in j else {})}
         except Exception as e:  # 실패도 남겨서 원인 확인, 다음 실행에서 재시도
             row = {"qid": r["qid"], "bucket": r["bucket"], "error": str(e)[:300]}
         f.write(json.dumps(row, ensure_ascii=False) + "\n")
