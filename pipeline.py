@@ -1,5 +1,6 @@
 import json
 import os
+import re
 import tempfile
 from datetime import datetime
 from pathlib import Path
@@ -582,12 +583,45 @@ async def classify_receipt(
         compliance.get("required_documents") or [], supporting_docs
     )
 
-    return {
+    result = {
         "extracted": extracted,
         "classification": classification,
         "compliance": compliance,
         "sources": sources,
     }
+    if extracted.get("claim"):  # 별지9호: 신청 내용과 부착 증빙 비교
+        result["claim_check"] = compare_claim(extracted["claim"], extracted, classification)
+    return result
+
+
+def _norm_vendor(s) -> str:
+    return re.sub(r"\(주\)|㈜|주식회사|\s", "", s or "")
+
+
+def _norm_bimok(s) -> str:  # "대분류 / 국내여비(식비)", "대분류\n재료비"(표 칸 두 줄) → 세목만
+    return re.split(r"[/\n]", re.sub(r"\(.*?\)", "", s or ""))[-1].strip()
+
+
+def compare_claim(claim: dict, extracted: dict, classification: dict | None) -> list[dict]:
+    """별지9호 위쪽 신청 내용 vs 붙은 증빙. 증빙 쪽을 못 읽은 값(None)은 불일치로 세지 않는다.
+    사용목적은 의미 판단이 필요해 비교하지 않는다."""
+    out = []
+
+    def add(field, claimed, evidence):
+        out.append({"field": field, "claimed": claimed, "evidence": evidence})
+
+    if claim.get("date") and extracted.get("date") and claim["date"] != extracted["date"]:
+        add("date", claim["date"], extracted["date"])
+    if claim.get("amount") is not None and extracted.get("amount") is not None \
+            and int(claim["amount"]) != int(extracted["amount"]):
+        add("amount", claim["amount"], extracted["amount"])
+    a, b = _norm_vendor(claim.get("vendor")), _norm_vendor(extracted.get("vendor"))
+    if a and b and a not in b and b not in a:
+        add("vendor", claim.get("vendor"), extracted.get("vendor"))
+    sub = (classification or {}).get("sub_item")
+    if claim.get("bimok") and sub and sub != "해당없음" and _norm_bimok(claim["bimok"]) != _norm_bimok(sub):
+        add("bimok", claim["bimok"], sub)  # 지원불가(해당없음)는 flag가 이미 알려주므로 제외
+    return out
 
 
 # ── 정산보고서 일괄 검토 ─────────────────────────────────────
@@ -643,6 +677,15 @@ async def review_settlement(files: list[tuple[bytes, str]], total_budget: int | 
     if total_budget:
         cap_violations = _check_settlement_caps(category_totals, sub_item_totals, total_budget)
 
+    # 중복 증빙: 서로 다른 별지9호 페이지에 같은 영수증이 붙을 수 있어 파일 해시 대신 증빙 내용으로 묶는다
+    groups: dict[tuple, list[str]] = {}
+    for line in lines:
+        e = line["extracted"]
+        key = (_norm_vendor(e.get("vendor")), e.get("amount"), e.get("date"))
+        if line["classification"] is not None and all(key):
+            groups.setdefault(key, []).append(line["filename"])
+    duplicates = [g for g in groups.values() if len(g) > 1]
+
     flagged_count = sum(1 for line in lines if line["classification"] and line["classification"].get("flag") == "지원불가")
     violation_count = sum(1 for line in lines if line["compliance"] and line["compliance"].get("compliance_status") == "위반의심")
 
@@ -653,12 +696,15 @@ async def review_settlement(files: list[tuple[bytes, str]], total_budget: int | 
         "sub_item_totals": sub_item_totals,
         "total_budget": total_budget,
         "cap_violations": cap_violations,
+        "duplicates": duplicates,
         "summary": {
             "total_lines": len(lines),
             "failed_lines": len(failed),
             "flagged_disallowed": flagged_count,
             "compliance_violations": violation_count,
             "cap_violations": len(cap_violations),
+            "claim_mismatches": sum(1 for line in lines if line.get("claim_check")),
+            "duplicates": len(duplicates),
         },
     }
 

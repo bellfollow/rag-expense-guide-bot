@@ -551,6 +551,8 @@ sInput.addEventListener('change', () => setSettlementFiles(sInput.files));
 sDrop.addEventListener('dragover', e => e.preventDefault());
 sDrop.addEventListener('drop', e => { e.preventDefault(); setSettlementFiles(e.dataTransfer.files); });
 
+const CLAIM_FIELD = { date: '사용일자', amount: '금액', vendor: '거래처', bimok: '비목' };
+
 function buildSettlementHtml(d) {
   const won = n => Number(n || 0).toLocaleString() + '원';
   const sm = d.summary || {};
@@ -564,13 +566,17 @@ function buildSettlementHtml(d) {
     const cl = l.classification;
     const badge = cl ? `<span class="doc-status ${flagCls[cl.flag] || 'medium'}">${esc(cl.flag || '-')}</span>` : '<span class="doc-status neutral">영수증 아님</span>';
     const title = cl ? `${esc(cl.main_category || '-')} &gt; ${esc(cl.sub_item || '-')} · ${l.extracted?.amount != null ? won(l.extracted.amount) : '금액 없음'}` : '';
-    return `<details class="doc-item"><summary>${badge}${esc(l.filename)} ${title}</summary>${buildReceiptResultHtml(l)}</details>`;
+    const mm = (l.claim_check || []).map(m => `<div class="doc-item"><span class="doc-status low">불일치</span>${esc(CLAIM_FIELD[m.field] || m.field)}: 신청 ${esc(m.claimed)} / 증빙 ${esc(m.evidence)}</div>`).join('');
+    const mmBadge = l.claim_check?.length ? '<span class="doc-status low">신청≠증빙</span>' : '';
+    return `<details class="doc-item"><summary>${badge}${mmBadge}${esc(l.filename)} ${title}</summary>${mm}${buildReceiptResultHtml(l)}</details>`;
   }).join('');
+  const dups = (d.duplicates || []).map(g => `<div class="doc-item"><span class="doc-status low">중복</span>${g.map(esc).join(', ')}</div>`).join('');
   const failed = (d.failed || []).map(f => `<div class="doc-item"><span class="doc-status low">실패</span>${esc(f.filename)} — ${esc(f.error)}</div>`).join('');
   return `
     <div class="section-card"><h3>요약</h3>
-      <div class="doc-item">검토 ${sm.total_lines ?? 0}건 · 실패 ${sm.failed_lines ?? 0}건 · 지원불가 ${sm.flagged_disallowed ?? 0}건 · 컴플라이언스 위반의심 ${sm.compliance_violations ?? 0}건 · 비율 한도 초과 ${sm.cap_violations ?? 0}건</div>
+      <div class="doc-item">검토 ${sm.total_lines ?? 0}건 · 실패 ${sm.failed_lines ?? 0}건 · 지원불가 ${sm.flagged_disallowed ?? 0}건 · 컴플라이언스 위반의심 ${sm.compliance_violations ?? 0}건 · 비율 한도 초과 ${sm.cap_violations ?? 0}건 · 신청≠증빙 ${sm.claim_mismatches ?? 0}건 · 중복 증빙 ${sm.duplicates ?? 0}건</div>
     </div>
+    ${dups ? `<div class="section-card"><h3>중복 증빙</h3>${dups}<div class="doc-meta">상호·금액·일자가 같은 증빙입니다.</div></div>` : ''}
     <div class="section-card"><h3>비목별 집행 합계</h3>
       ${cats.length ? `<table class="data-table"><tr><th>비목</th><th>합계 금액</th><th>총 예산 대비</th></tr>${catRows}</table>` : '<div class="doc-item">집계할 영수증이 없습니다.</div>'}
     </div>

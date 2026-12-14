@@ -55,9 +55,15 @@ GEMINI_RECEIPT_EXTRACT_MODEL = genai.GenerativeModel(
 3. is_receipt가 false면 vendor/item/amount/date는 전부 null로 표기하라.
 4. item은 실제 구매/사용 내역을 간결하게 요약하라 (예: "노트북 구입", "회의 다과 구입", "국내선 항공권").
 5. 정보를 알 수 없으면 null로 표기하라.
-6. amount는 숫자만(원 단위, 콤마/통화기호 제외).
+6. amount는 숫자만(원 단위, 콤마/통화기호 제외). 세금계산서면 합계금액(공급가액+세액)이다.
+7. 이미지가 "예산집행 증빙서류"(별지9호)처럼 위쪽에 신청 내용 표(사용일자/거래처/금액/사용목적/비목)가 있고
+   아래에 증빙(영수증·세금계산서)이 붙은 서류라면:
+   - vendor/item/amount/date는 반드시 "붙어 있는 증빙"에서 읽어라. 위쪽 표의 값을 옮겨 적지 마라.
+   - 위쪽 표의 값은 claim에 적힌 그대로 옮겨라(비목은 표의 글자 그대로).
+   그런 서류가 아니면 claim은 null이다.
 
-{"is_receipt": true, "vendor": "상호명", "item": "구매/사용 내역 요약", "amount": 0, "date": "YYYY-MM-DD"}
+{"is_receipt": true, "vendor": "상호명", "item": "구매/사용 내역 요약", "amount": 0, "date": "YYYY-MM-DD",
+ "claim": {"date": "YYYY-MM-DD", "vendor": "거래처", "amount": 0, "purpose": "사용목적", "bimok": "비목"}}
 """,
 )
 
