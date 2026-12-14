@@ -596,6 +596,8 @@ def _check_settlement_caps(category_totals: dict, sub_item_totals: dict, total_b
     """SETTLEMENT_CAP_RULES 기준으로 비목별 계상비율 캡 초과 여부 검증."""
     violations = []
     for rule in SETTLEMENT_CAP_RULES:
+        if rule["type"] == "min":  # A-08: 'N% 이상 계상'은 예산 편성표 기준이라 영수증 누계로는 판정 불가 → 건너뜀
+            continue
         source = sub_item_totals if rule["scope"] == "sub_item" else category_totals
         amount = sum(source.get(k, 0) for k in rule["keys"])
         ratio = amount / total_budget if total_budget else 0
@@ -621,8 +623,10 @@ async def review_settlement(files: list[tuple[bytes, str]], total_budget: int | 
         try:
             result = await classify_receipt(content, filename, top_k=top_k)
             lines.append({"filename": filename, **result})
-        except RuntimeError as e:
-            failed.append({"filename": filename, "error": str(e)})
+        except Exception as e:  # K-02: 한 장 실패가 배치 전체를 죽이지 않게 격리. 쿼터 소진(429)은 나머지도 실패하므로 바로 중단
+            if any(str(x).startswith("429 ") for x in (e, e.__cause__, e.__context__) if x):
+                raise
+            failed.append({"filename": filename, "error": f"{type(e).__name__}: {e}"})
 
     category_totals: dict[str, int] = {}
     sub_item_totals: dict[str, int] = {}

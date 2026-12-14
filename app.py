@@ -392,7 +392,7 @@ async def search_documents(query: str, top_k: int = 5, task: str = "retrieval.qu
 
 
 @app.post("/chat")
-async def chat_endpoint(query: str = Form(...), top_k: int = Form(5), mode: str = Form("baseline")):
+async def chat_endpoint(query: str = Form(...), top_k: int = Form(5), mode: str = Form("twostage3")):  # 12-07 기본 = twostage3 + 하이브리드 검색 + 질의 정리 (held-out 검증), 사후 검증은 미적용(사용자 결정)
     try:
         return await pipeline_chat(query, top_k=top_k, mode=mode)
     except RuntimeError as e:
@@ -431,8 +431,10 @@ async def review_settlement_endpoint(
         result = await pipeline_review_settlement(file_data, total_budget)
         return {"status": "success", **result}
     except RuntimeError as e:
+        _raise_if_quota(e)
         raise HTTPException(status_code=502, detail=str(e))
     except Exception as e:
+        _raise_if_quota(e)
         raise HTTPException(status_code=500, detail=f"정산보고서 검토 중 오류: {e}")
 
 

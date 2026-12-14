@@ -303,39 +303,25 @@
         </div>
       </div>
 
-      <!-- 탭 2: 서류 검토 (껍데기) -->
+      <!-- 탭 2: 서류 검토 (/review-settlement) -->
       <div id="panel-settlement" class="panel">
         <div class="shell-scroll">
           <div class="panel-title">서류 검토</div>
-          <div class="panel-desc">정산 서류(영수증 여러 장)를 한 번에 검토합니다.</div>
+          <div class="panel-desc">정산 서류(영수증 여러 장)를 한 번에 검토합니다. 영수증마다 비목 판정·컴플라이언스 검토를 하고, 총 예산을 넣으면 비목별 비율 한도도 확인합니다.</div>
 
           <div class="dropzone" id="settlement-dropzone">
             여러 영수증 파일을 여기로 드래그하거나 클릭해 선택하세요
-            <input type="file" id="settlement-file-input" multiple style="display:none;">
+            <input type="file" id="settlement-file-input" multiple accept="image/*,.pdf" style="display:none;">
           </div>
+          <div id="settlement-file-list" class="doc-meta" style="margin-top:8px;"></div>
 
           <div class="form-row">
-            <label>총 예산(원)</label>
-            <input type="text" placeholder="예: 5000000">
+            <label>총 예산(원, 선택)</label>
+            <input type="text" id="settlement-budget" inputmode="numeric" placeholder="예: 5000000">
           </div>
 
           <button class="primary-btn" id="settlement-start-btn">검토 시작</button>
-
-          <div class="section-card">
-            <h3>비목별 집행 집계 (더미 데이터)</h3>
-            <table class="data-table">
-              <tr><th>비목</th><th>건수</th><th>합계 금액</th><th>계상 비율</th></tr>
-              <tr><td>시제품제작비</td><td>4</td><td>1,240,000원</td><td>52%</td></tr>
-              <tr><td>활동비</td><td>2</td><td>380,000원</td><td>16%</td></tr>
-              <tr><td>기타 사업운영 경비</td><td>3</td><td>760,000원</td><td>32%</td></tr>
-            </table>
-          </div>
-
-          <div class="section-card">
-            <h3>비율 캡 위반 (더미 데이터)</h3>
-            <div class="doc-item"><span class="doc-status low">위반</span>시제품제작비가 50% 미만 — 계상 기준 미달</div>
-            <div class="doc-item"><span class="doc-status medium">확인필요</span>활동비+기타운영경비 합산이 50%에 근접</div>
-          </div>
+          <div id="settlement-result"></div>
         </div>
       </div>
 
@@ -551,8 +537,69 @@ document.getElementById('bugreport-send-btn').addEventListener('click', () => {
 });
 
 // ══════════════════════ 서류 검토 / 관리 탭 껍데기 동작 ══════════════════════
-document.getElementById('settlement-dropzone').addEventListener('click', () => {
-  document.getElementById('settlement-file-input').click();
+const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+let settlementFiles = [];
+function setSettlementFiles(list) {
+  settlementFiles = [...list];
+  document.getElementById('settlement-file-list').textContent =
+    settlementFiles.length ? `선택 ${settlementFiles.length}개: ` + settlementFiles.map(f => f.name).join(', ') : '';
+}
+const sDrop = document.getElementById('settlement-dropzone');
+const sInput = document.getElementById('settlement-file-input');
+sDrop.addEventListener('click', () => sInput.click());
+sInput.addEventListener('change', () => setSettlementFiles(sInput.files));
+sDrop.addEventListener('dragover', e => e.preventDefault());
+sDrop.addEventListener('drop', e => { e.preventDefault(); setSettlementFiles(e.dataTransfer.files); });
+
+function buildSettlementHtml(d) {
+  const won = n => Number(n || 0).toLocaleString() + '원';
+  const sm = d.summary || {};
+  const budget = d.total_budget;
+  const cats = Object.entries(d.category_totals || {});
+  const catRows = cats.map(([k, v]) => `<tr><td>${esc(k)}</td><td>${won(v)}</td><td>${budget ? (v / budget * 100).toFixed(1) + '%' : '-'}</td></tr>`).join('');
+  const caps = (d.cap_violations || []).map(c =>
+    `<div class="doc-item"><span class="doc-status low">초과</span>${esc(c.rule)} — 실제 ${(c.actual_ratio * 100).toFixed(1)}% (${won(c.actual_amount)})</div>`).join('');
+  const flagCls = { '정상': 'high', '확인필요': 'medium', '지원불가': 'low' };
+  const lines = (d.lines || []).map(l => {
+    const cl = l.classification;
+    const badge = cl ? `<span class="doc-status ${flagCls[cl.flag] || 'medium'}">${esc(cl.flag || '-')}</span>` : '<span class="doc-status neutral">영수증 아님</span>';
+    const title = cl ? `${esc(cl.main_category || '-')} &gt; ${esc(cl.sub_item || '-')} · ${l.extracted?.amount != null ? won(l.extracted.amount) : '금액 없음'}` : '';
+    return `<details class="doc-item"><summary>${badge}${esc(l.filename)} ${title}</summary>${buildReceiptResultHtml(l)}</details>`;
+  }).join('');
+  const failed = (d.failed || []).map(f => `<div class="doc-item"><span class="doc-status low">실패</span>${esc(f.filename)} — ${esc(f.error)}</div>`).join('');
+  return `
+    <div class="section-card"><h3>요약</h3>
+      <div class="doc-item">검토 ${sm.total_lines ?? 0}건 · 실패 ${sm.failed_lines ?? 0}건 · 지원불가 ${sm.flagged_disallowed ?? 0}건 · 컴플라이언스 위반의심 ${sm.compliance_violations ?? 0}건 · 비율 한도 초과 ${sm.cap_violations ?? 0}건</div>
+    </div>
+    <div class="section-card"><h3>비목별 집행 합계</h3>
+      ${cats.length ? `<table class="data-table"><tr><th>비목</th><th>합계 금액</th><th>총 예산 대비</th></tr>${catRows}</table>` : '<div class="doc-item">집계할 영수증이 없습니다.</div>'}
+    </div>
+    <div class="section-card"><h3>비율 한도</h3>
+      ${!budget ? '<div class="doc-item">총 예산을 입력하면 비목별 비율 한도를 확인합니다.</div>' : (caps || '<div class="doc-item"><span class="doc-status high">통과</span>비율 한도 초과 없음</div>')}
+      <div class="doc-meta">'시제품제작비 50% 이상 계상'은 예산 편성표 기준이라 영수증 합계로는 판정하지 않습니다.</div>
+    </div>
+    <div class="section-card"><h3>영수증별 결과</h3>${lines || '<div class="doc-item">없음</div>'}${failed}</div>`;
+}
+
+document.getElementById('settlement-start-btn').addEventListener('click', async () => {
+  const out = document.getElementById('settlement-result');
+  if (!settlementFiles.length) { out.innerHTML = '<div class="section-card">영수증 파일을 먼저 선택하세요.</div>'; return; }
+  const budgetRaw = document.getElementById('settlement-budget').value.replace(/[^0-9]/g, '');
+  const btn = document.getElementById('settlement-start-btn');
+  const fd = new FormData();
+  settlementFiles.forEach(f => fd.append('files', f));
+  if (budgetRaw) fd.append('total_budget', budgetRaw);
+  btn.disabled = true;
+  out.innerHTML = `<div class="section-card">${settlementFiles.length}건 검토 중… (영수증당 수 초)</div>`;
+  try {
+    const res = await fetch('/review-settlement', { method: 'POST', body: fd });
+    const data = await res.json();
+    out.innerHTML = res.ok ? buildSettlementHtml(data) : `<div class="section-card">오류가 발생했습니다: ${esc(data.detail || res.status)}</div>`;
+  } catch (e) {
+    out.innerHTML = `<div class="section-card">서버 연결 오류: ${esc(e.message)}</div>`;
+  } finally {
+    btn.disabled = false;
+  }
 });
 
 // ── 규정집 관리: 문서 목록 (상태는 시행일 기준 계산값) ──
