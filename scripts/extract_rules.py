@@ -6,6 +6,7 @@ config.py에 손으로 적어 둔 RECEIPT_CATEGORY_TAXONOMY / ABSOLUTE_CAP_RULES
 
 사용: py -3.12 scripts/extract_rules.py manual/output/guiideline.md [out.json] [--whole]
      기본은 제목 단위 분할 추출. --whole은 문서 통째 1회 호출(비교용).
+     금액 한도는 표마다 따로 한 번 더 뽑고(행·열 칸 숫자를 코드로 대조), 표에서 온 기존 한도를 대체한다. --no-tables로 끔.
 """
 import json
 import re
@@ -96,7 +97,98 @@ def extract_by_section(doc: str) -> dict:
     return merged
 
 
+TABLE_PROMPT = """아래는 규정 문서의 표 하나와 그 앞뒤 설명이다. 표 칸에 적힌 금액 한도를 뽑아라.
+
+[규칙]
+- 금액이 적힌 칸 하나마다 한 항목. 한 행에 금액 칸이 여럿이면 각각 따로 뽑는다.
+- row는 그 칸이 있는 행의 첫 칸 글자, column은 그 칸의 열 제목 글자를 표에서 그대로 복사한다.
+- limit은 원 단위 정수(표 위에 "단위: 천원"이 있으면 1000을 곱한다). 범위(1,000～1,200)면 큰 값.
+- "실비"처럼 금액이 없는 칸, 건수·기간·인원 같은 금액이 아닌 숫자는 뽑지 않는다.
+- 금액 한도가 없는 표면 빈 목록.
+
+JSON으로만 답하라: {"amount_caps": [{"target": 무엇의 한도인지, "limit": 정수, "unit": "1회|1일|1박|월|총액|기타", "condition": 등급 등 조건, "row": "...", "column": "..."}]}
+
+"""
+
+
+def find_tables(doc: str) -> list[dict]:
+    """마크다운 표마다 {rows: 칸 목록들, context: 앞 설명 3줄 + 표 + 뒤 각주(*, ※)}."""
+    lines, out, i = doc.split("\n"), [], 0
+    while i < len(lines):
+        if not lines[i].startswith("|"):
+            i += 1
+            continue
+        j = i
+        while j < len(lines) and lines[j].startswith("|"):
+            j += 1
+        before = [l for l in lines[max(0, i - 6):i] if l.strip()][-3:]
+        after = []
+        for l in lines[j:j + 6]:
+            if l.strip() and not l.lstrip().startswith(("*", "※")):
+                break
+            after.append(l)
+        rows = [[c.strip() for c in l.strip().strip("|").split("|")] for l in lines[i:j] if not re.fullmatch(r"[|\-\s:]+", l)]
+        out.append({"rows": rows, "context": "\n".join(before + lines[i:j] + after)})
+        i = j
+    return out
+
+
+def verify_table_cap(cap: dict, table: dict) -> str | None:
+    """row·column이 가리키는 칸에 limit 숫자가 실제로 있는지 코드로 확인. 맞으면 None, 아니면 사유."""
+    header, body = table["rows"][0], table["rows"][1:]
+    col = next((k for k, h in enumerate(header) if _norm(cap.get("column")) and _norm(cap["column"]) in _norm(h)), None)
+    row = next((r for r in body if r and _norm(cap.get("row")) and _norm(cap["row"]) == _norm(r[0])), None)
+    if col is None or row is None or col >= len(row):
+        return "표에서 행·열을 찾지 못함"
+    nums = [int(x) for x in re.findall(r"\d+", row[col].replace(",", ""))]
+    mult = 1000 if "천원" in table["context"].split("|")[0] else 1  # 표 위 "단위: 천원"
+    if "만원" in row[col]:
+        mult = 10000  # 칸 안 "30만원"
+    if not any(cap.get("limit") in (n, n * mult) for n in nums):
+        return "칸의 숫자와 금액이 다름"
+    cap["quote"] = f"{row[0]} | {header[col]}: {row[col]}"
+    return None
+
+
+def extract_tables(doc: str) -> tuple[list, list, list]:
+    """표 단위 금액 한도 추출. (통과한 한도, 버린 것, 처리한 표들)"""
+    model = genai.GenerativeModel("gemini-3.5-flash-lite")
+    cfg = genai.types.GenerationConfig(temperature=0.0, response_mime_type="application/json")
+    kept, rejected, tables = [], [], [t for t in find_tables(doc) if re.search(r"\d", "".join(sum(t["rows"][1:], [])))]
+    for t in tables:
+        j = json.loads(model.generate_content(TABLE_PROMPT + t["context"], generation_config=cfg).text)
+        caps = j if isinstance(j, list) else j.get("amount_caps", [])  # 빈 표에 [] 만 돌려주는 경우가 있음
+        for c in caps:
+            why = verify_table_cap(c, t)
+            (rejected.append({"section": "amount_caps(table)", "reason": why, **c}) if why else kept.append({**c, "from_table": True}))
+    return kept, rejected, tables
+
+
+def merge_table_caps(result: dict, caps: list, rejected: list, tables: list) -> dict:
+    """표에서 온 한도로 교체: 기존 amount_caps 중 인용이 표 칸 안의 글자인 것만 뺀다(칸 단위 검증이 더 강함).
+    표 앞 설명문·각주에서 온 한도(예: 숙박비 지역별 상한 각주)는 표 처리가 못 잡으므로 남긴다."""
+    tnorm = [_norm("".join(sum(t["rows"], []))) for t in tables]
+    result["amount_caps"] = [a for a in result.get("amount_caps", [])
+                             if not any(_norm(a.get("quote")) in tn for tn in tnorm)] + caps
+    result["rejected"] = result.get("rejected", []) + rejected
+    return result
+
+
 def _selfcheck():
+    t = find_tables("[단위: 천원]\n\n| 구분 | 단기자문 (회당) |\n|---|---|\n| A 급 | 300 이하 |\n※ 각주\n본문")[0]
+    assert t["rows"] == [["구분", "단기자문 (회당)"], ["A 급", "300 이하"]] and t["context"].endswith("※ 각주")
+    assert verify_table_cap({"limit": 300000, "row": "A 급", "column": "단기자문"}, t) is None
+    assert verify_table_cap({"limit": 250000, "row": "A 급", "column": "단기자문"}, t) == "칸의 숫자와 금액이 다름"
+    assert verify_table_cap({"limit": 300000, "row": "B 급", "column": "단기자문"}, t) == "표에서 행·열을 찾지 못함"
+    t2 = find_tables("| 구분 | 일비 | 식비 |\n|---|---|---|\n| A급 | 20,000 | 25,000 |")[0]
+    assert verify_table_cap({"limit": 25000, "row": "A급", "column": "식비"}, t2) is None
+    assert verify_table_cap({"limit": 20000, "row": "A급", "column": "식비"}, t2) == "칸의 숫자와 금액이 다름"  # 같은 행 다른 칸 숫자는 불가
+    t3 = find_tables("| 수행률 | 추진비 |\n|---|---|\n| 50% 이상 | 30만원 지급 |\n* 숙박비 상한액 : 서울 70,000")[0]
+    assert verify_table_cap({"limit": 300000, "row": "50% 이상", "column": "추진비"}, t3) is None
+    merged = merge_table_caps({"amount_caps": [{"limit": 70000, "quote": "숙박비 상한액 : 서울 70,000"},
+                                               {"limit": 300000, "quote": "50% 이상 | 30만원 지급"}]}, [], [], [t3])
+    assert [a["limit"] for a in merged["amount_caps"]] == [70000]  # 각주 한도는 남고, 칸에서 온 것만 빠짐
+
     doc = "| A급 | 300 이하 |\n유류비는 지원되지 않으며, 톨비를 낸다. 50% 이상 계상"
     r = verify({"amount_caps": [{"limit": 300000, "quote": "A급 | 300 이하"}, {"limit": 25000, "quote": "A급 300 이하"}],
                 "prohibitions": [{"target": "유류비", "quote": "유류비는 지원되지 않으며"}, {"target": "x", "quote": "없는 문장"}],
@@ -115,6 +207,8 @@ if __name__ == "__main__":
     genai.configure(api_key=os.environ["GEMINI_API_KEY"])
     doc = src.read_text(encoding="utf-8")
     result = verify(extract(doc) if "--whole" in sys.argv else extract_by_section(doc), doc)
+    if "--no-tables" not in sys.argv:
+        result = merge_table_caps(result, *extract_tables(doc))
     result["source"] = src.name
     dst.write_text(json.dumps(result, ensure_ascii=False, indent=2), encoding="utf-8")
     print({k: len(v) for k, v in result.items() if isinstance(v, list)}, "->", dst)
