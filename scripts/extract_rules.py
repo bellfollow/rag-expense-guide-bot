@@ -93,7 +93,7 @@ def _ask(prompt: str):
 
 
 def _failed(where: str, err: Exception) -> dict:
-    return {"where": where, "reason": f"{err} — 이 부분은 추출되지 않았으니 원문을 직접 확인할 것"}
+    return {"where": where, "reason": f"{err} - 이 부분은 추출되지 않았으니 원문을 직접 확인할 것"}
 
 
 def extract(doc: str) -> dict:
