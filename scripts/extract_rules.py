@@ -8,6 +8,7 @@ config.py에 손으로 적어 둔 RECEIPT_CATEGORY_TAXONOMY / ABSOLUTE_CAP_RULES
      기본은 제목 단위 분할 추출. --whole은 문서 통째 1회 호출(비교용).
      금액 한도는 표마다 따로 한 번 더 뽑고(행·열 칸 숫자를 코드로 대조), 표에서 온 기존 한도를 대체한다. --no-tables로 끔.
      --runs=N은 절마다 N번 물어 합친다(한 번에 빠지는 규칙 보완).
+     --only=prohibitions는 금지 항목만 남긴다(상위 법령: 비목 체계는 사업지침이 정하고, 상위 문서는 금지만 더한다). 표 처리도 끔.
 """
 import json
 import re
@@ -31,14 +32,17 @@ PROMPT = """아래는 지출·집행 규정 문서다. 증빙(영수증·세금�
    {"target": 무엇이 안 되는지, "receipt_checkable": 영수증에 인쇄되는 정보(가맹점 업종·상호·품목·결제수단·날짜)만으로
    해당 여부를 알 수 있으면 true, 목적·관계·승인 여부 등 영수증 밖 정보가 필요하면 false,
    "kind": 그 자체로 지원되지 않으면 "불가", 다른 비목·정액(예: 일비)에 이미 포함돼 따로 청구할 수 없으면 "다른항목포함",
-   "covered_by": kind가 "다른항목포함"이면 포함된 비목·정액 이름(아니면 ""), "quote"}
+   "covered_by": kind가 "다른항목포함"이면 포함된 비목·정액 이름(아니면 ""),
+   "exception": 같은 곳에 적힌 예외(예: "심의위원회의 결정으로 구매 가능")를 문서에서 그대로 복사, 없으면 "", "quote"}
 3. amount_caps: 금액 한도. {"target": 비목, "limit": 정수, "unit": "1회|1일|1박|월|총액|기타",
    "condition": 등급·지역·횟수 등 적용 조건(없으면 ""), "quote"}
    한 문장에 지역·등급별 금액이 여럿이면 금액마다 따로 한 항목(quote는 같은 문장, condition으로 구분).
-   인원·건수·기간 같은 금액이 아닌 숫자, 심의·승인에 회부하는 기준 금액은 한도가 아니므로 뽑지 않는다.
+   인원·건수·기간 같은 금액이 아닌 숫자, 심의·승인에 회부하는 기준 금액은 한도가 아니므로 여기 뽑지 않는다(5번으로).
 4. ratio_caps: 전체 예산 대비 비율 한도. {"targets": [비목들], "type": "min|max", "ratio": 0~1 소수, "quote"}
+5. review_thresholds: 이 금액 이상이면 심의·승인·회부 등 별도 절차가 필요한 기준. 금지가 아니다.
+   {"target": 비목, "limit": 정수, "action": 필요한 절차(예: "심의위원회 회부"), "quote"}
 
-JSON 객체 하나로만 답하라: {"expense_items": [...], "prohibitions": [...], "amount_caps": [...], "ratio_caps": [...]}
+JSON 객체 하나로만 답하라: {"expense_items": [...], "prohibitions": [...], "amount_caps": [...], "ratio_caps": [...], "review_thresholds": [...]}
 
 [문서]
 """
@@ -75,10 +79,12 @@ def verify(rules: dict, doc: str) -> dict:
             why = None
             if not it.get("quote") or _norm(it["quote"]) not in nd:
                 why = "인용이 문서에 없음"
-            elif key == "amount_caps" and not _num_in(it.get("limit", 0), it["quote"]):
+            elif key in ("amount_caps", "review_thresholds") and not _num_in(it.get("limit", 0), it["quote"]):
                 why = "금액이 인용에 없음"
             elif key == "ratio_caps" and not _num_in(float(it.get("ratio", 0)), it["quote"]):
                 why = "비율이 인용에 없음"
+            if not why and it.get("exception") and _norm(it["exception"]) not in nd:  # 예외 문장도 원문 그대로여야
+                it = {**it, "exception": "", "exception_dropped": it["exception"]}
             (rejected.append({"section": key, "reason": why, **it}) if why else kept.append(it))
         out[key] = kept
     out["rejected"] = rejected
@@ -130,7 +136,7 @@ def extract_by_section(doc: str, runs: int = 1) -> dict:
                         merged.setdefault(key, []).append(it)
     if "prohibitions" in merged:
         merged["prohibitions"] = merge_same_quote(merged["prohibitions"])
-    for key, field in (("amount_caps", "limit"), ("ratio_caps", "ratio")):
+    for key, field in (("amount_caps", "limit"), ("ratio_caps", "ratio"), ("review_thresholds", "limit")):
         if key in merged:  # 같은 문장·같은 수치인데 조건·대상 표현만 다른 회차별 중복
             merged[key] = list({(_norm(x.get("quote", "")), x.get(field)): x for x in reversed(merged[key])}.values())[::-1]
     return merged
@@ -290,6 +296,11 @@ def _selfcheck():
     finally:
         _ask = real
 
+    v = verify({"prohibitions": [{"target": "노트북", "quote": "노트북 구매금지", "exception": "심의위 승인 시 가능"},
+                                 {"target": "PC", "quote": "노트북 구매금지", "exception": "지어낸 예외"}],
+                "review_thresholds": [{"target": "기타", "limit": 1000000, "quote": "100만원 이상 심의위 회부"}]},
+               "노트북 구매금지. 심의위 승인 시 가능. 100만원 이상 심의위 회부")
+    assert [p["exception"] for p in v["prohibitions"]] == ["심의위 승인 시 가능", ""] and len(v["review_thresholds"]) == 1
     doc = "| A급 | 300 이하 |\n유류비는 지원되지 않으며, 톨비를 낸다. 50% 이상 계상"
     r = verify({"amount_caps": [{"limit": 300000, "quote": "A급 | 300 이하"}, {"limit": 25000, "quote": "A급 300 이하"}],
                 "prohibitions": [{"target": "유류비", "quote": "유류비는 지원되지 않으며"}, {"target": "x", "quote": "없는 문장"}],
@@ -315,8 +326,11 @@ if __name__ == "__main__":
     else:
         runs = next((int(a.split("=")[1]) for a in sys.argv if a.startswith("--runs=")), 1)
         raw = extract_by_section(doc, runs)
+    only = next((a.split("=", 1)[1].split(",") for a in sys.argv if a.startswith("--only=")), None)
+    if only:
+        raw = {k: v for k, v in raw.items() if k in only or k == "failed"}
     result = verify(raw, doc)
-    if "--no-tables" not in sys.argv:
+    if "--no-tables" not in sys.argv and not only:
         result = merge_table_caps(result, *extract_tables(doc))
     result["source"] = src.name
     dst.write_text(json.dumps(result, ensure_ascii=False, indent=2), encoding="utf-8")

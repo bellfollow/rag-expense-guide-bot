@@ -6,7 +6,8 @@
   py -3.12 scripts/review_rules.py carry 검수끝난.json 새로뽑은.json out.json   (재추출해도 사람 판정 유지)
 
 답 형식: 한 줄에 `번호 | 판정 | 이유 (원문 N줄)`.
-  A(판정 가능 여부가 엇갈린 금지 항목): 영수증가능 / 영수증불가 / 모름
+  A(review 표시가 있는 금지 항목): 영수증가능 / 영수증불가 / 해당없음(이 증빙 검토와 무관 → 삭제) / 모름
+  상위 법령처럼 처음 합치는 문서는 금지 항목 전부에 review를 붙인 뒤 요청한다.
   B(금액 한도): 유지 / 삭제 / 조건:바른 조건(없으면 조건:없음) / 모름
   C(비목): 유지 / 중복:번호 / 삭제 / 모름
   D(금지 사유): 불가 / 다른항목포함:포함된 비목·정액 이름 / 모름
@@ -28,7 +29,7 @@ def request(rules: dict, doc_path: str) -> str:
          f"원문: `{doc_path}`. 아래 항목은 LLM이 원문에서 뽑은 규칙이다.",
          "인용(quote)이 원문에 글자 그대로 있는지는 코드가 이미 확인했다. 의미가 맞는지만 원문을 읽고 판단하라.", "",
          "## 답 형식", "항목마다 한 줄: `번호 | 판정 | 이유(원문 몇째 줄 근거)`. 판정은 아래 중 하나.",
-         "- A절: `영수증가능` / `영수증불가` (그 금지를 영수증 한 장만 보고 판정할 수 있는가)",
+         "- A절: `영수증가능` / `영수증불가` / `해당없음` (그 금지를 영수증 한 장만 보고 판정할 수 있는가. 이 사업의 증빙 검토와 무관한 규정(예: 인건비·연구수당·기관 운영)이면 해당없음)",
          "- B절: `유지` / `삭제` / `조건:바른 조건` (금액 한도가 맞는가. 인원·건수·기준선처럼 금액 한도가 아니면 삭제. 금액은 맞고 조건이 틀리면 조건:바른 조건, 조건이 없어야 하면 조건:없음)",
          "- C절: `유지` / `중복:번호` / `삭제` (같은 비목이 이미 있으면 그 번호, 비목이 아니면 삭제)",
          "- D절: `불가` / `다른항목포함:이름` (그 자체로 지원 안 되면 불가, 일비 같은 다른 비목·정액에 이미 포함돼 따로 청구 못 하면 다른항목포함과 그 이름)", "",
@@ -61,8 +62,11 @@ def apply(rules: dict, answer: str) -> dict:
     missing = [k for k in need if k not in rows]
     if missing:
         raise ValueError(f"답에 없는 항목: {missing} — 요청 파일과 같은 규칙 파일인지 확인할 것")
+    drop = set()
     for i, p in enumerate(a, 1):
         v = rows[f"A{i}"]
+        if v == "해당없음":
+            drop.add(id(p))
         if v in ("영수증가능", "영수증불가"):
             p["receipt_checkable"] = v == "영수증가능"
             p["reviewed"] = True  # carry가 이어받는 건 검수로 정한 값뿐
@@ -77,6 +81,7 @@ def apply(rules: dict, answer: str) -> dict:
             c = rows[f"B{i}"][3:].strip()
             x["condition"] = "" if c == "없음" else c
     out = dict(rules)
+    out["prohibitions"] = [p for p in rules.get("prohibitions", []) if id(p) not in drop]
     out["amount_caps"] = [x for i, x in enumerate(rules.get("amount_caps", []), 1) if rows[f"B{i}"] != "삭제"]
     out["expense_items"] = [x for i, x in enumerate(rules.get("expense_items", []), 1)
                             if not (rows[f"C{i}"].startswith("중복") or rows[f"C{i}"] == "삭제")]
@@ -106,6 +111,8 @@ def _selfcheck():
     assert o["prohibitions"][0]["receipt_checkable"] is True and "review" not in o["prohibitions"][0]
     assert (o["prohibitions"][0]["kind"], o["prohibitions"][0]["covered_by"], o["prohibitions"][1]["kind"]) == ("다른항목포함", "일비", "불가")
     assert [(x["limit"], x["condition"]) for x in o["amount_caps"]] == [(20000, "")] and [x["item"] for x in o["expense_items"]] == ["교육비"]
+    o2 = apply(json.loads(json.dumps(r)), ans.replace("A1 | 영수증가능", "A1 | 해당없음"))
+    assert [p["target"] for p in o2["prohibitions"]] == ["유류비"]
     o = apply(json.loads(json.dumps(r)), ans.replace("영수증가능", "모름"))
     assert o["prohibitions"][0]["review"]  # 모름이면 검수 표시 유지
     c = carry({"prohibitions": [{"quote": "택시 요금", "receipt_checkable": True, "reviewed": True}, {"quote": "새 규칙", "receipt_checkable": True}]},

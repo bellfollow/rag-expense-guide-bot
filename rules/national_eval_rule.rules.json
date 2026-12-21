@@ -1,0 +1,230 @@
+{
+  "source": "national_eval_rule.md",
+  "prohibitions": [
+    {
+      "target": "환급 가능한 관세, 부가가치세 과세대상 과제의 부가가치세 매입세액",
+      "receipt_checkable": false,
+      "kind": "불가",
+      "covered_by": "",
+      "exception": "",
+      "quote": "∙ 환급 가능한 관세, 부가가치세 과세대상 과제*의 부가가치세 매입세액(환급여부 불문)",
+      "reviewed": true
+    },
+    {
+      "target": "주류 등 유흥성 비용",
+      "receipt_checkable": true,
+      "kind": "불가",
+      "covered_by": "",
+      "exception": "",
+      "quote": "∙ 주류 등 유흥성 비용",
+      "reviewed": true
+    },
+    {
+      "target": "동일한 비용을 2회 이상 중복계상한 비용",
+      "receipt_checkable": false,
+      "kind": "불가",
+      "covered_by": "",
+      "exception": "",
+      "quote": "∙ 동일한 비용을 2회 이상 중복계상한 비용",
+      "reviewed": true
+    },
+    {
+      "target": "동일한 비용을 현금과 현물로 중복계상한 비용",
+      "receipt_checkable": false,
+      "kind": "불가",
+      "covered_by": "",
+      "exception": "",
+      "quote": "∙ 동일한 비용을 현금과 현물로 중복계상한 비용",
+      "reviewed": true
+    },
+    {
+      "target": "동일한 비용을 직접비와 간접비로 중복계상한 비용",
+      "receipt_checkable": false,
+      "kind": "불가",
+      "covered_by": "",
+      "exception": "",
+      "quote": "∙ 동일한 비용을 직접비와 간접비로 중복계상한 비용",
+      "reviewed": true
+    },
+    {
+      "target": "연구개발기관 내부 및 하나의 연구개발과제를 수행하는 연구개발기관 간 발생하는 비용",
+      "receipt_checkable": false,
+      "kind": "불가",
+      "covered_by": "",
+      "exception": "∙ 대학이 같은 대학 내 별도의 사업자가 운영하는 회의장, 숙박시설 등 부대시설을 사용하는 데 필요한 비용",
+      "quote": "∙ 연구개발기관 내부 및 하나의 연구개발과제*를 수행하는 연구개발기관 간 발생하는 비용",
+      "reviewed": true
+    },
+    {
+      "target": "영리기관으로서 계열사 등으로 법인이 분리되어 있으나 인적･물적 구분이 명확하지 아니한 계열사 또는 기관 간 발생하는 비용",
+      "receipt_checkable": false,
+      "kind": "불가",
+      "covered_by": "",
+      "exception": "",
+      "quote": "∙ 영리기관으로서 계열사 등으로 법인이 분리되어 있으나 인적･물적 구분이 명확하지 아니한 계열사 또는 기관 간 발생하는 비용",
+      "reviewed": true
+    },
+    {
+      "target": "중앙행정기관의 장이 인정하지 아니한 연구개발기관 내부 연구공간 및 외부 연구공간에 대한 임차료",
+      "receipt_checkable": false,
+      "kind": "불가",
+      "covered_by": "",
+      "exception": "",
+      "quote": "∙ 중앙행정기관의 장이 인정하지 아니한 연구개발기관 내부 연구공간 및 외부 연구공간에 대한 임차료",
+      "reviewed": true
+    },
+    {
+      "target": "기관 공통 연구시설･장비 및 시설 유지보수비, 공통연구환경 구축비",
+      "receipt_checkable": false,
+      "kind": "불가",
+      "covered_by": "",
+      "exception": "",
+      "quote": "∙ 기관 공통 연구시설･장비 및 시설 유지보수비, 공통연구환경 구축비는 계상하여서는 아니 됨(간접비 사용용도)",
+      "reviewed": true
+    },
+    {
+      "target": "연구개발기관에서 수행하는 국가연구개발사업과 관련된 지식재산권의 출원･등록･유지에 필요한 비용",
+      "receipt_checkable": false,
+      "kind": "불가",
+      "covered_by": "",
+      "exception": "",
+      "quote": "지식재산 창출 활동비에는 연구개발기관에서 수행하는 국가연구개발사업과 관련된 지식재산권의 출원･등록･유지에 필요한 비용(간접비 중 성과활용지원비)은 사용할 수 없음",
+      "reviewed": true
+    },
+    {
+      "target": "회의비 중 식비(다과비 포함)",
+      "receipt_checkable": false,
+      "kind": "불가",
+      "covered_by": "",
+      "exception": "해당 연구개발기관에 소속되지 않은 자가 참여하는 회의 중 사전에 내부결재가 완료된 회의에 대해서는 계상할 수 있음",
+      "quote": "연구개발기관의 장은 회의비 중 식비(다과비 포함)를 계상하여서는 아니 됨. 다만, 해당 연구개발기관*에 소속**되지 않은 자가 참여하는 회의 중 사전에 내부결재가 완료된 회의에 대해서는 계상할 수 있음",
+      "reviewed": true
+    },
+    {
+      "target": "주류 등 유흥성 비용",
+      "receipt_checkable": true,
+      "kind": "불가",
+      "covered_by": "",
+      "exception": "",
+      "quote": "주류 등 유흥성 비용",
+      "reviewed": true
+    },
+    {
+      "target": "인건비성 비용",
+      "receipt_checkable": false,
+      "kind": "불가",
+      "covered_by": "",
+      "exception": "",
+      "quote": "인건비성 비용",
+      "reviewed": true
+    },
+    {
+      "target": "별도의 수당 지급을 위한 비용",
+      "receipt_checkable": false,
+      "kind": "불가",
+      "covered_by": "",
+      "exception": "",
+      "quote": "별도의 수당 지급을 위한 비용",
+      "reviewed": true
+    },
+    {
+      "target": "과태료, 벌금, 단순실수나 부주의로 인한 취소수수료",
+      "receipt_checkable": true,
+      "kind": "불가",
+      "covered_by": "",
+      "exception": "",
+      "quote": "과태료, 벌금, 단순실수나 부주의로 인한 취소수수료",
+      "reviewed": true
+    },
+    {
+      "target": "연구개발기관의 장(연구개발기관 자체규정)이 인정하지 아니하는 비용",
+      "receipt_checkable": false,
+      "kind": "불가",
+      "covered_by": "",
+      "exception": "",
+      "quote": "연구개발기관의 장(연구개발기관 자체규정)이 인정하지 아니하는 비용",
+      "reviewed": true
+    },
+    {
+      "target": "부가가치세 매입세액",
+      "receipt_checkable": false,
+      "kind": "불가",
+      "covered_by": "",
+      "exception": "",
+      "quote": "부가가치세 매입세액은 환급 가능한 세금으로 연구개발비로 계상 불가",
+      "reviewed": true
+    },
+    {
+      "target": "참여연구자 및 연구근접지원인력이 아닌 자의 연구인력 지원비",
+      "receipt_checkable": false,
+      "kind": "불가",
+      "covered_by": "",
+      "exception": "연구개발인력 양성을 목적으로 하는 연구개발과제의 경우 지원대상 인력에 대한 비용은 제외",
+      "quote": "참여연구자 및 연구근접지원인력이 아닌 자의 연구인력 지원비(단, 연구개발인력 양성을 목적으로 하는 연구개발과제의 경우 지원대상 인력에 대한 비용은 제외)",
+      "reviewed": true
+    },
+    {
+      "target": "참여연구자의 종신 학회비",
+      "receipt_checkable": true,
+      "kind": "불가",
+      "covered_by": "",
+      "exception": "",
+      "quote": "참여연구자의 종신 학회비",
+      "reviewed": true
+    },
+    {
+      "target": "연구개발과제의 수행에 관련되지 아니하는 학회･세미나 참가비, 교육훈련비",
+      "receipt_checkable": false,
+      "kind": "불가",
+      "covered_by": "",
+      "exception": "",
+      "quote": "연구개발과제의 수행에 관련되지 아니하는 학회･세미나 참가비, 교육훈련비",
+      "reviewed": true
+    },
+    {
+      "target": "참여연구자의 학위과정에 필요한 비용",
+      "receipt_checkable": true,
+      "kind": "불가",
+      "covered_by": "",
+      "exception": "",
+      "quote": "참여연구자의 학위과정에 필요한 비용",
+      "reviewed": true
+    },
+    {
+      "target": "「근로자직업능력개발법」 및 「고용보험법」 등에 따라 환급 가능한 교육비 등으로 지급한 금액의 전부 또는 일부",
+      "receipt_checkable": false,
+      "kind": "불가",
+      "covered_by": "",
+      "exception": "",
+      "quote": "「근로자직업능력개발법」 및 「고용보험법」 등에 따라 환급 가능한 교육비 등으로 지급한 금액의 전부 또는 일부(연구개발기관의 사정으로 환급을 신청하지 못한 금액 포함)",
+      "reviewed": true
+    },
+    {
+      "target": "평일 점심 또는 출장비 중 식비가 포함된 출장일의 참여연구자 및 연구근접지원인력의 식대",
+      "receipt_checkable": false,
+      "kind": "불가",
+      "covered_by": "",
+      "exception": "",
+      "quote": "평일 점심 또는 출장비 중 식비가 포함된 출장일의 참여연구자 및 연구근접지원인력의 식대",
+      "reviewed": true
+    },
+    {
+      "target": "동일 연구개발기관에 소속된 자만 참여하는 회의에 대한 회의비 중 식비",
+      "receipt_checkable": false,
+      "kind": "불가",
+      "covered_by": "",
+      "exception": "",
+      "quote": "다만, 이 경우에도 동일 연구개발기관에 소속된 자만 참여하는 회의에 대해서는 회의비 중 식비 사용이 불가함",
+      "reviewed": true
+    },
+    {
+      "target": "외부 기관 참석자가 참여하는 회의이나 회의비 중 식비는 동일 기관 소속자 간 사용하는 경우",
+      "receipt_checkable": false,
+      "kind": "불가",
+      "covered_by": "",
+      "exception": "",
+      "quote": "외부 기관 참석자가 참여하는 회의이나 회의비 중 식비는 동일 기관 소속자 간 사용하는 경우는 불인정 사유에 해당",
+      "reviewed": true
+    }
+  ]
+}

@@ -439,6 +439,23 @@ def _classify_model():
     )
 
 
+def gate_disallowed(classification: dict, rules: dict) -> dict | None:
+    """분류가 고른 금지 항목을 찾아 붙이고, 근거 없는 지원불가를 막는다(코드로 확정 가능한 사실이라 게이트).
+    지원불가는 '영수증만으로 판정 가능'한 금지 항목 번호를 근거로 달았을 때만 인정한다.
+    아니면 확인필요로 내린다 — 프롬프트 4-2·4-3을 어기고 추정으로 지원불가를 붙인 사례가 있음(맥도날드 → '평일 점심 식대')."""
+    m = re.search(r"P\d+", str(classification.get("prohibition") or "").upper())
+    p = next((x for x in rules["prohibitions"] if m and x["id"] == m[0]), None)
+    if p:  # 원문 인용과 예외를 판정 근거로 붙인다
+        classification["prohibition_rule"] = {k: p.get(k) for k in ("id", "target", "kind", "covered_by", "exception", "quote", "source_file")}
+    if classification.get("flag") == "지원불가" and not (p and p.get("receipt_checkable")):
+        classification["flag_before_gate"] = "지원불가"
+        classification["gate_reason"] = (f"{p['id']}({p['target']})는 영수증만으로 판정할 수 없는 금지 항목" if p
+                                         else "근거 금지 항목 번호 없음")
+        classification["flag"] = "확인필요"
+        return p
+    return p
+
+
 def check_absolute_cap(cap_target: str | None, amount: int | float | None, sub_item: str | None = None,
                        main_category: str | None = None, days: int = 1, rules: dict | None = None) -> dict:
     """규칙 파일의 금액 한도로 결정론적 판정. LLM에 묻지 않는다 — 금액 오독은 치명적.
@@ -540,11 +557,7 @@ async def classify_receipt(
     # 대신 지원불가 근거(금지 조항) 자체를 검색어로 써서 컴플라이언스 단계가 인용할 근거를 확보한다.
     # "한도/사용기준"과 "제출서류"를 한 쿼리에 섞으면 그 두 단어가 각자 다른 참고표(불인정기준 표 vs
     # 제출서류 표)를 무관하게 끌어올려서 서로를 오염시킨다 — 목적별로 분리해 검색한다.
-    rules = load_rules()
-    m = re.search(r"P\d+", str(classification.get("prohibition") or "").upper())
-    prohibition = next((p for p in rules["prohibitions"] if m and p["id"] == m[0]), None)
-    if prohibition:  # 분류가 고른 금지 항목 — 원문 인용과 예외를 판정 근거로 붙인다
-        classification["prohibition_rule"] = {k: prohibition.get(k) for k in ("id", "target", "kind", "covered_by", "exception", "quote", "source_file")}
+    prohibition = gate_disallowed(classification, load_rules())
     if classification.get("flag") == "지원불가":
         # flag=지원불가면 sub_item이 "해당없음"이라 검색 재료가 없다. 고른 금지 항목의 원문으로 그 조항을 찾는다.
         # 원문을 못 받았으면 영수증 품목으로 찾는다(조항을 못 찾을 수 있음 — 컴플라이언스가 확인불가로 둔다).

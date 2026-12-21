@@ -99,6 +99,8 @@ def run(api, index, labels, out):
                 rec["raw"] = {
                     # 분류가 맞춘 것 vs 컴플라이언스가 구제한 것을 구분하기 위한 필드
                     "flag_before_override": cls.get("flag_before_override"),
+                    "flag_before_gate": cls.get("flag_before_gate"), "gate_reason": cls.get("gate_reason"),
+                    "prohibition": (cls.get("prohibition_rule") or {}).get("id"),
                     "override_reason": cls.get("override_reason"),
                     "override_rejected": comp.get("override_rejected"),
                     "override_noop": comp.get("override_noop"),
