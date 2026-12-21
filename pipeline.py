@@ -398,10 +398,13 @@ def _rnorm(s) -> str:
 def load_rules() -> dict:
     """RULES_DIR의 *.rules.json을 모두 읽어 목록끼리 합친다. 금지 항목에는 P1부터 번호를 붙인다."""
     merged = {"expense_items": [], "prohibitions": [], "amount_caps": [], "ratio_caps": [], "review_thresholds": []}
-    for f in sorted(Path(RULES_DIR).glob("*.rules.json")):
+    files = sorted(Path(RULES_DIR).glob("*.rules.json"))
+    if not files:  # 규칙 없이 돌면 금지·한도 검사가 조용히 빠진다 — 서버를 띄우지 않는다
+        raise RuntimeError(f"규칙 파일 없음: {RULES_DIR}/*.rules.json")
+    for f in files:
         r = json.loads(f.read_text(encoding="utf-8"))
         for k in merged:
-            merged[k] += [{**x, "source_file": r.get("source", f.name)} for x in r.get(k, [])]
+            merged[k] += [{**x, "source_file": r.get("source", f.name)} for x in r.get(k) or []]
     for i, p in enumerate(merged["prohibitions"], 1):
         p["id"] = f"P{i}"
     return merged
@@ -436,35 +439,37 @@ def _classify_model():
     )
 
 
-def check_absolute_cap(cap_target: str | None, amount: int | float, sub_item: str | None = None,
+def check_absolute_cap(cap_target: str | None, amount: int | float | None, sub_item: str | None = None,
                        main_category: str | None = None, days: int = 1, rules: dict | None = None) -> dict:
     """규칙 파일의 금액 한도로 결정론적 판정. LLM에 묻지 않는다 — 금액 오독은 치명적.
-    - 대상 이름이 정확히(공백·글머리표 무시) 같은 한도만 쓴다. 없으면 unknown — 아무 규칙이나 들이대지 않는다.
+    - 대상 이름이 같은(공백·글머리표 무시) 한도만 쓴다. 없으면 unknown — 아무 규칙이나 들이대지 않는다.
     - 조건 없는 한도를 넘으면 violation.
-    - 등급·지역 같은 조건이 붙은 한도만 있으면, 영수증으로 조건을 알 수 없으니 가장 큰 값을 넘을 때만 review.
-      (조건 목록이 다 뽑혔는지 모른다 — 예: 숙박비 A급 실비는 표에 금액이 없어 빠진다. 그래서 violation으로 단정하지 않는다)
-    - 회부·승인 기준 금액(review_thresholds)에 걸리면 review."""
-    rules = rules or load_rules()
+    - 조건(등급·지역·자문 유형 등)이 붙은 한도는 영수증으로 조건을 모르므로, 하나라도 넘으면 review.
+      violation으로 단정하지 않는 이유: 조건 목록이 다 뽑혔는지 모른다(예: 숙박비 A급 실비는 표에 금액이 없어 빠진다).
+    - ok는 같은 대상의 모든 한도 이내일 때만(예: 전문가 활용비 장기자문 월 120만 / 단기자문 회당 30만이 섞여 있으면 30만 기준).
+    - 회부·승인 기준 금액(review_thresholds) 이상이면 review."""
+    rules = load_rules() if rules is None else rules
+    if amount is None:
+        return {"status": "unknown", "rule": None, "limit": None, "actual": None,
+                "reason": "금액 판독 불가 — 한도 판정 안 함", "citation": None}
     t = _rnorm(cap_target)
-    caps = [c for c in rules["amount_caps"] if t and _rnorm(c["target"]) == t]
-    unit = lambda c: max(days or 1, 1) if c.get("unit") in ("1일", "1박") else 1
+    caps = [c for c in rules.get("amount_caps", []) if t and _rnorm(c["target"]) == t]
+    lim = lambda c: c["limit"] * (max(days or 1, 1) if c.get("unit") in ("1일", "1박") else 1)
     cite = lambda c: f"{c.get('source_file', '')} — \"{c['quote']}\""
-    plain = [c for c in caps if not c.get("condition")]
-    if plain:
-        c = max(plain, key=lambda c: c["limit"] * unit(c))
-        limit = c["limit"] * unit(c)
-        if amount > limit:
-            return {"status": "violation", "rule": c["target"], "limit": limit, "actual": amount,
-                    "reason": f"{c['target']} 한도 {limit:,.0f}원 초과 — 실제 {amount:,.0f}원", "citation": cite(c)}
-    elif caps:
-        c = max(caps, key=lambda c: c["limit"] * unit(c))
-        limit = c["limit"] * unit(c)
-        if amount > limit:
-            return {"status": "review", "rule": c["target"], "limit": limit, "actual": amount,
-                    "reason": f"{c['target']} 한도({c['condition']}) 중 가장 큰 {limit:,.0f}원 초과 — 실제 {amount:,.0f}원. "
-                              "등급·지역 등 조건을 확인할 것", "citation": cite(c)}
+    res = lambda status, c, reason: {"status": status, "rule": c["target"], "limit": lim(c), "actual": amount,
+                                     "reason": reason, "citation": cite(c)}
+    over_plain = [c for c in caps if not c.get("condition") and amount > lim(c)]
+    if over_plain:
+        c = min(over_plain, key=lim)
+        return res("violation", c, f"{c['target']} 한도 {lim(c):,.0f}원 초과 — 실제 {amount:,.0f}원")
+    over = [c for c in caps if amount > lim(c)]
+    if over:
+        c = min(over, key=lim)
+        conds = " / ".join(dict.fromkeys(x.get("condition") or "조건 없음" for x in over))
+        return res("review", c, f"{c['target']} 한도 중 일부 초과(조건: {conds}, 가장 낮은 {lim(c):,.0f}원) — 실제 {amount:,.0f}원. "
+                                "등급·지역·유형 등 조건을 확인할 것")
     names = {_rnorm(x) for x in (cap_target, sub_item, main_category) if x}
-    for th in rules["review_thresholds"]:
+    for th in rules.get("review_thresholds", []):
         if _rnorm(th["target"]) in names and amount >= th["limit"]:
             return {"status": "review", "rule": th["target"], "limit": th["limit"], "actual": amount,
                     "reason": f"{th['target']} {th['limit']:,.0f}원 이상 — {th.get('action') or '별도 심의·승인 대상'}",
@@ -472,9 +477,8 @@ def check_absolute_cap(cap_target: str | None, amount: int | float, sub_item: st
     if not caps:
         return {"status": "unknown", "rule": None, "limit": None, "actual": amount,
                 "reason": f"'{cap_target or sub_item}'에 대한 금액 한도 없음(규칙 파일에 없거나 대상 특정 불가)", "citation": None}
-    c = caps[0]
-    return {"status": "ok", "rule": c["target"], "limit": max(x["limit"] * unit(x) for x in caps), "actual": amount,
-            "reason": f"{c['target']} 한도 이내 — 실제 {amount:,.0f}원", "citation": cite(c)}
+    c = min(caps, key=lim)
+    return res("ok", c, f"{c['target']} 모든 한도 이내(가장 낮은 {lim(c):,.0f}원) — 실제 {amount:,.0f}원")
 
 
 async def classify_receipt(
@@ -537,7 +541,8 @@ async def classify_receipt(
     # "한도/사용기준"과 "제출서류"를 한 쿼리에 섞으면 그 두 단어가 각자 다른 참고표(불인정기준 표 vs
     # 제출서류 표)를 무관하게 끌어올려서 서로를 오염시킨다 — 목적별로 분리해 검색한다.
     rules = load_rules()
-    prohibition = next((p for p in rules["prohibitions"] if p["id"] == classification.get("prohibition")), None)
+    m = re.search(r"P\d+", str(classification.get("prohibition") or "").upper())
+    prohibition = next((p for p in rules["prohibitions"] if m and p["id"] == m[0]), None)
     if prohibition:  # 분류가 고른 금지 항목 — 원문 인용과 예외를 판정 근거로 붙인다
         classification["prohibition_rule"] = {k: prohibition.get(k) for k in ("id", "target", "kind", "covered_by", "exception", "quote", "source_file")}
     if classification.get("flag") == "지원불가":
@@ -617,10 +622,14 @@ async def classify_receipt(
     # 3-1. 절대금액 캡 결정론적 판정 (LLM 판단과 별개 — 금액은 코드가 직접 계산)
     # grade/region은 현재 추출 단계가 뽑지 않으므로 항상 None으로 넘긴다 — LLM에게
     # 추론시키지 않고, 없는 채로 보수적으로(가장 관대한 등급 기본값) 판정한다.
-    compliance["absolute_cap"] = check_absolute_cap(
-        classification.get("cap_target"), extracted.get("amount") or 0,
-        sub_item=classification.get("sub_item"), main_category=classification.get("main_category"),
-    )
+    if classification.get("flag") == "지원불가":  # 애초에 지급 대상이 아니면 한도 비교는 의미 없음
+        compliance["absolute_cap"] = {"status": "unknown", "rule": None, "limit": None, "actual": extracted.get("amount"),
+                                      "reason": "지원불가 항목 — 한도 판정 안 함", "citation": None}
+    else:
+        compliance["absolute_cap"] = check_absolute_cap(
+            classification.get("cap_target"), extracted.get("amount"),
+            sub_item=classification.get("sub_item"), main_category=classification.get("main_category"),
+        )
 
     # 4. 증빙서류 첨부 여부 매칭 (supporting_docs 있을 때만 수행)
     compliance["document_match"] = await _match_supporting_documents(
@@ -672,20 +681,18 @@ def compare_claim(claim: dict, extracted: dict, classification: dict | None) -> 
 
 def _check_settlement_caps(category_totals: dict, sub_item_totals: dict, total_budget: int, rules: dict | None = None) -> list[dict]:
     """규칙 파일의 비율 한도로 비목별 계상비율 초과 여부 검증. 대상 이름은 대분류·세목 어느 쪽이든 공백 무시로 맞춘다."""
-    rules = rules or load_rules()
-    totals = {}
-    for d in (category_totals, sub_item_totals):
-        for k, v in d.items():
-            totals[_rnorm(k)] = totals.get(_rnorm(k), 0) + v
+    rules = load_rules() if rules is None else rules
+    cat = {_rnorm(k): v for k, v in category_totals.items()}
+    sub = {_rnorm(k): v for k, v in sub_item_totals.items()}
     violations, seen = [], set()
-    for rule in rules["ratio_caps"]:
+    for rule in rules.get("ratio_caps", []):
         if rule["type"] == "min":  # A-08: 'N% 이상 계상'은 예산 편성표 기준이라 영수증 누계로는 판정 불가 → 건너뜀
             continue
         keys = tuple(sorted(_rnorm(t) for t in rule["targets"]))
         if (keys, rule["ratio"]) in seen:  # 같은 한도가 다른 문장에서 두 번 뽑힌 경우
             continue
         seen.add((keys, rule["ratio"]))
-        amount = sum(totals.get(k, 0) for k in keys)
+        amount = sum(cat[k] if k in cat else sub.get(k, 0) for k in set(keys))  # 대분류 이름이면 대분류 합계, 아니면 세목 합계
         ratio = amount / total_budget if total_budget else 0
         if ratio > rule["ratio"]:
             violations.append({
