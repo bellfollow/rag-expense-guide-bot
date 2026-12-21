@@ -62,6 +62,9 @@ def verify(rules: dict, doc: str) -> dict:
     nd = _norm(doc)
     out, rejected = {}, []
     for key, items in rules.items():
+        if key == "failed":
+            out[key] = items
+            continue
         kept = []
         for it in items if isinstance(items, list) else []:
             why = None
@@ -77,10 +80,25 @@ def verify(rules: dict, doc: str) -> dict:
     return out
 
 
-def extract(doc: str) -> dict:
+def _ask(prompt: str):
+    """Gemini JSON 응답. 깨진 JSON이면 한 번 더 묻고, 그래도 깨지면 ValueError(호출한 쪽이 '확인 필요'로 기록)."""
     model = genai.GenerativeModel("gemini-3.5-flash-lite")
     cfg = genai.types.GenerationConfig(temperature=0.0, response_mime_type="application/json", max_output_tokens=65536)
-    return json.loads(model.generate_content(PROMPT + doc, generation_config=cfg).text)
+    for _ in range(2):
+        try:
+            return json.loads(model.generate_content(prompt, generation_config=cfg).text)
+        except json.JSONDecodeError:
+            pass
+    raise ValueError("응답 JSON이 깨짐(2회)")
+
+
+def _failed(where: str, err: Exception) -> dict:
+    return {"where": where, "reason": f"{err} — 이 부분은 추출되지 않았으니 원문을 직접 확인할 것"}
+
+
+def extract(doc: str) -> dict:
+    j = _ask(PROMPT + doc)
+    return j if isinstance(j, dict) else {}
 
 
 def extract_by_section(doc: str) -> dict:
@@ -88,7 +106,12 @@ def extract_by_section(doc: str) -> dict:
     secs = [s for s in re.split(r"\n(?=#{1,2} )", doc) if s.strip()]
     merged, seen = {}, set()
     for sec in secs:
-        for key, items in extract(sec).items():
+        try:
+            got = extract(sec)
+        except ValueError as err:
+            merged.setdefault("failed", []).append(_failed("절: " + sec.strip().split("\n")[0][:50], err))
+            continue
+        for key, items in got.items():
             for it in items if isinstance(items, list) else []:
                 sig = (key, _norm(it.get("quote", "")), _norm(str(it.get("target", it.get("item", it.get("targets", ""))))))
                 if sig not in seen:
@@ -151,26 +174,30 @@ def verify_table_cap(cap: dict, table: dict) -> str | None:
 
 
 def extract_tables(doc: str) -> tuple[list, list, list]:
-    """표 단위 금액 한도 추출. (통과한 한도, 버린 것, 처리한 표들)"""
-    model = genai.GenerativeModel("gemini-3.5-flash-lite")
-    cfg = genai.types.GenerationConfig(temperature=0.0, response_mime_type="application/json")
-    kept, rejected, tables = [], [], [t for t in find_tables(doc) if re.search(r"\d", "".join(sum(t["rows"][1:], [])))]
+    """표 단위 금액 한도 추출. (통과한 한도, 버린 것, 처리한 표들, 응답이 깨진 표)"""
+    kept, rejected, failed = [], [], []
+    tables = [t for t in find_tables(doc) if re.search(r"\d", "".join(sum(t["rows"][1:], [])))]
     for t in tables:
-        j = json.loads(model.generate_content(TABLE_PROMPT + t["context"], generation_config=cfg).text)
+        try:
+            j = _ask(TABLE_PROMPT + t["context"])
+        except ValueError as err:
+            failed.append(_failed("표: " + " | ".join(t["rows"][0])[:50], err))
+            continue
         caps = j if isinstance(j, list) else j.get("amount_caps", [])  # 빈 표에 [] 만 돌려주는 경우가 있음
         for c in caps:
             why = verify_table_cap(c, t)
             (rejected.append({"section": "amount_caps(table)", "reason": why, **c}) if why else kept.append({**c, "from_table": True}))
-    return kept, rejected, tables
+    return kept, rejected, tables, failed
 
 
-def merge_table_caps(result: dict, caps: list, rejected: list, tables: list) -> dict:
+def merge_table_caps(result: dict, caps: list, rejected: list, tables: list, failed: list = ()) -> dict:
     """표에서 온 한도로 교체: 기존 amount_caps 중 인용이 표 칸 안의 글자인 것만 뺀다(칸 단위 검증이 더 강함).
     표 앞 설명문·각주에서 온 한도(예: 숙박비 지역별 상한 각주)는 표 처리가 못 잡으므로 남긴다."""
     tnorm = [_norm("".join(sum(t["rows"], []))) for t in tables]
     result["amount_caps"] = [a for a in result.get("amount_caps", [])
                              if not any(_norm(a.get("quote")) in tn for tn in tnorm)] + caps
     result["rejected"] = result.get("rejected", []) + rejected
+    result["failed"] = result.get("failed", []) + list(failed)
     return result
 
 
@@ -189,6 +216,24 @@ def _selfcheck():
                                                {"limit": 300000, "quote": "50% 이상 | 30만원 지급"}]}, [], [], [t3])
     assert [a["limit"] for a in merged["amount_caps"]] == [70000]  # 각주 한도는 남고, 칸에서 온 것만 빠짐
 
+    # 응답이 깨진 절·표는 멈추지 않고 failed에 위치를 남긴다
+    global _ask
+    real = _ask
+    def fake(prompt):
+        if "깨짐" in prompt:
+            raise ValueError("응답 JSON이 깨짐(2회)")
+        return {"prohibitions": [{"target": "유류비", "quote": "유류비는 지원되지 않으며"}]}
+    _ask = fake
+    try:
+        r = extract_by_section("# 1장 깨짐\n본문\n# 2장\n유류비는 지원되지 않으며")
+        assert [f["where"] for f in r["failed"]] == ["절: # 1장 깨짐"] and len(r["prohibitions"]) == 1
+        v = verify(r, "유류비는 지원되지 않으며")
+        assert v["failed"] == r["failed"] and v["rejected"] == []
+        kept, rej, tabs, failed = extract_tables("깨짐\n| 구분 | 금액 |\n|---|---|\n| A | 1,000 |")
+        assert failed[0]["where"] == "표: 구분 | 금액" and kept == []
+    finally:
+        _ask = real
+
     doc = "| A급 | 300 이하 |\n유류비는 지원되지 않으며, 톨비를 낸다. 50% 이상 계상"
     r = verify({"amount_caps": [{"limit": 300000, "quote": "A급 | 300 이하"}, {"limit": 25000, "quote": "A급 300 이하"}],
                 "prohibitions": [{"target": "유류비", "quote": "유류비는 지원되지 않으며"}, {"target": "x", "quote": "없는 문장"}],
@@ -206,9 +251,18 @@ if __name__ == "__main__":
     import os
     genai.configure(api_key=os.environ["GEMINI_API_KEY"])
     doc = src.read_text(encoding="utf-8")
-    result = verify(extract(doc) if "--whole" in sys.argv else extract_by_section(doc), doc)
+    if "--whole" in sys.argv:
+        try:
+            raw = extract(doc)
+        except ValueError as err:
+            raw = {"failed": [_failed("문서 전체", err)]}
+    else:
+        raw = extract_by_section(doc)
+    result = verify(raw, doc)
     if "--no-tables" not in sys.argv:
         result = merge_table_caps(result, *extract_tables(doc))
     result["source"] = src.name
     dst.write_text(json.dumps(result, ensure_ascii=False, indent=2), encoding="utf-8")
     print({k: len(v) for k, v in result.items() if isinstance(v, list)}, "->", dst)
+    for f in result.get("failed", []):
+        print("  [확인 필요]", f["where"], "-", f["reason"])
