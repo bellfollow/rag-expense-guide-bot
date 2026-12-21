@@ -424,8 +424,12 @@ def taxonomy_text(rules: dict) -> str:
         return f"- {p['id']}. {p['target']} — {why}{exc}. 원문: \"{p['quote']}\""
     L += ["", "# 금지 항목", "", "[영수증만으로 판정 가능한 금지 항목] 영수증에 인쇄된 사실로 해당하면 \"지원불가\"."]
     L += [line(p) for p in rules["prohibitions"] if p.get("receipt_checkable")]
+    by_type = [p for p in rules["prohibitions"] if not p.get("receipt_checkable") and p.get("checkable_by_business_type")]
+    if by_type:
+        L += ["", "[업종 자체로 판정 가능한 금지 항목] 영수증의 업종·품목이 어떤 사업 목적과도 연결될 수 없으면(규칙 4-6) \"지원불가\", 아니면 \"확인필요\"."]
+        L += [line(p) for p in by_type]
     L += ["", "[영수증만으로는 판정할 수 없는 금지 항목] 이것만으로는 \"확인필요\"."]
-    L += [line(p) for p in rules["prohibitions"] if not p.get("receipt_checkable")]
+    L += [line(p) for p in rules["prohibitions"] if not p.get("receipt_checkable") and not p.get("checkable_by_business_type")]
     targets = list(dict.fromkeys(c["target"] for c in rules["amount_caps"]))
     L += ["", "# 한도 대상 (cap_target은 이 중에서만)", ", ".join(targets)]
     return "\n".join(L)
@@ -447,7 +451,7 @@ def gate_disallowed(classification: dict, rules: dict) -> dict | None:
     p = next((x for x in rules["prohibitions"] if m and x["id"] == m[0]), None)
     if p:  # 원문 인용과 예외를 판정 근거로 붙인다
         classification["prohibition_rule"] = {k: p.get(k) for k in ("id", "target", "kind", "covered_by", "exception", "quote", "source_file")}
-    if classification.get("flag") == "지원불가" and not (p and p.get("receipt_checkable")):
+    if classification.get("flag") == "지원불가" and not (p and (p.get("receipt_checkable") or p.get("checkable_by_business_type"))):
         classification["flag_before_gate"] = "지원불가"
         classification["gate_reason"] = (f"{p['id']}({p['target']})는 영수증만으로 판정할 수 없는 금지 항목" if p
                                          else "근거 금지 항목 번호 없음")
