@@ -7,7 +7,7 @@
 
 답 형식: 한 줄에 `번호 | 판정 | 이유 (원문 N줄)`.
   A(판정 가능 여부가 엇갈린 금지 항목): 영수증가능 / 영수증불가 / 모름
-  B(금액 한도): 유지 / 삭제 / 모름
+  B(금액 한도): 유지 / 삭제 / 조건:바른 조건(없으면 조건:없음) / 모름
   C(비목): 유지 / 중복:번호 / 삭제 / 모름
   D(금지 사유): 불가 / 다른항목포함:포함된 비목·정액 이름 / 모름
 사람이 답 파일의 줄을 고쳐서 판정을 바꾼다. 모름은 그대로 두고 review 표시를 남긴다.
@@ -29,14 +29,14 @@ def request(rules: dict, doc_path: str) -> str:
          "인용(quote)이 원문에 글자 그대로 있는지는 코드가 이미 확인했다. 의미가 맞는지만 원문을 읽고 판단하라.", "",
          "## 답 형식", "항목마다 한 줄: `번호 | 판정 | 이유(원문 몇째 줄 근거)`. 판정은 아래 중 하나.",
          "- A절: `영수증가능` / `영수증불가` (그 금지를 영수증 한 장만 보고 판정할 수 있는가)",
-         "- B절: `유지` / `삭제` (금액 한도가 맞는가. 인원·건수·기준선처럼 금액 한도가 아니면 삭제)",
+         "- B절: `유지` / `삭제` / `조건:바른 조건` (금액 한도가 맞는가. 인원·건수·기준선처럼 금액 한도가 아니면 삭제. 금액은 맞고 조건이 틀리면 조건:바른 조건, 조건이 없어야 하면 조건:없음)",
          "- C절: `유지` / `중복:번호` / `삭제` (같은 비목이 이미 있으면 그 번호, 비목이 아니면 삭제)",
          "- D절: `불가` / `다른항목포함:이름` (그 자체로 지원 안 되면 불가, 일비 같은 다른 비목·정액에 이미 포함돼 따로 청구 못 하면 다른항목포함과 그 이름)", "",
          "모르면 `모름`이라 적어라. 추측으로 채우지 마라.", "",
          "## A. 영수증으로 판정 가능한지 회차마다 엇갈린 금지 항목", ""]
     L += [f"A{i}. {x['target']} — 인용: {x['quote']}" for i, x in enumerate(_a_items(rules), 1)]
     L += ["", "## B. 금액 한도", ""]
-    L += [f"B{i}. {x.get('limit')}원 · {x.get('target') or x.get('item')} — 인용: {x['quote']}"
+    L += [f"B{i}. {x.get('limit')}원 · {x.get('target') or x.get('item')} · 조건: {x.get('condition') or '없음'} — 인용: {x['quote']}"
           for i, x in enumerate(rules.get("amount_caps", []), 1)]
     L += ["", "## C. 비목", ""]
     L += [f"C{i}. {x.get('item') or x.get('name')} — 인용: {x['quote'][:120]}"
@@ -72,6 +72,10 @@ def apply(rules: dict, answer: str) -> dict:
         if v == "불가" or v.startswith("다른항목포함"):
             p["kind"], p["covered_by"] = (v.split(":", 1) + [""])[:2] if ":" in v else (v, "")
             p.pop("kind_conflict", None)
+    for i, x in enumerate(rules.get("amount_caps", []), 1):
+        if rows[f"B{i}"].startswith("조건:"):
+            c = rows[f"B{i}"][3:].strip()
+            x["condition"] = "" if c == "없음" else c
     out = dict(rules)
     out["amount_caps"] = [x for i, x in enumerate(rules.get("amount_caps", []), 1) if rows[f"B{i}"] != "삭제"]
     out["expense_items"] = [x for i, x in enumerate(rules.get("expense_items", []), 1)
@@ -93,15 +97,15 @@ def carry(old: dict, new: dict) -> dict:
 def _selfcheck():
     r = {"prohibitions": [{"target": "택시", "quote": "택시", "receipt_checkable": None, "review": "엇갈림"},
                           {"target": "유류비", "quote": "유류비", "receipt_checkable": True}],
-         "amount_caps": [{"limit": 5, "target": "인원", "quote": "5인"}, {"limit": 20000, "target": "일비", "quote": "20,000"}],
+         "amount_caps": [{"limit": 5, "target": "인원", "quote": "5인"}, {"limit": 20000, "target": "일비", "condition": "A급", "quote": "20,000"}],
          "expense_items": [{"item": "교육비", "quote": "교육비"}, {"item": "교육 비", "quote": "교육 비"}, {"item": "활동비", "quote": "활동비"}]}
     assert "A1. 택시" in request(r, "x.md") and "A2" not in request(r, "x.md")
-    ans = ("A1 | 영수증가능 | 일비 포함\nB1 | 삭제 | 인원\nB2 | 유지 | 한도\nC1 | 유지 | -\nC2 | 중복:C1 | -\nC3 | 삭제 | 대분류\n"
+    ans = ("A1 | 영수증가능 | 일비 포함\nB1 | 삭제 | 인원\nB2 | 조건:없음 | 한도\nC1 | 유지 | -\nC2 | 중복:C1 | -\nC3 | 삭제 | 대분류\n"
            "D1 | 다른항목포함:일비 | 출장지 교통\nD2 | 불가 | -\n")
     o = apply(json.loads(json.dumps(r)), ans)
     assert o["prohibitions"][0]["receipt_checkable"] is True and "review" not in o["prohibitions"][0]
     assert (o["prohibitions"][0]["kind"], o["prohibitions"][0]["covered_by"], o["prohibitions"][1]["kind"]) == ("다른항목포함", "일비", "불가")
-    assert [x["limit"] for x in o["amount_caps"]] == [20000] and [x["item"] for x in o["expense_items"]] == ["교육비"]
+    assert [(x["limit"], x["condition"]) for x in o["amount_caps"]] == [(20000, "")] and [x["item"] for x in o["expense_items"]] == ["교육비"]
     o = apply(json.loads(json.dumps(r)), ans.replace("영수증가능", "모름"))
     assert o["prohibitions"][0]["review"]  # 모름이면 검수 표시 유지
     c = carry({"prohibitions": [{"quote": "택시 요금", "receipt_checkable": True, "reviewed": True}, {"quote": "새 규칙", "receipt_checkable": True}]},
