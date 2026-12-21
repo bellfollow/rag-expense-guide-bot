@@ -29,9 +29,13 @@ PROMPT = """아래는 지출·집행 규정 문서다. 증빙(영수증·세금�
 1. expense_items: 집행 가능한 비목 체계. {"category": 대분류, "item": 세부 비목, "quote"}
 2. prohibitions: 집행 불가·불인정·청구 불가로 적힌 대상 전부(일반 원칙 포함).
    {"target": 무엇이 안 되는지, "receipt_checkable": 영수증에 인쇄되는 정보(가맹점 업종·상호·품목·결제수단·날짜)만으로
-   해당 여부를 알 수 있으면 true, 목적·관계·승인 여부 등 영수증 밖 정보가 필요하면 false, "quote"}
+   해당 여부를 알 수 있으면 true, 목적·관계·승인 여부 등 영수증 밖 정보가 필요하면 false,
+   "kind": 그 자체로 지원되지 않으면 "불가", 다른 비목·정액(예: 일비)에 이미 포함돼 따로 청구할 수 없으면 "다른항목포함",
+   "covered_by": kind가 "다른항목포함"이면 포함된 비목·정액 이름(아니면 ""), "quote"}
 3. amount_caps: 금액 한도. {"target": 비목, "limit": 정수, "unit": "1회|1일|1박|월|총액|기타",
    "condition": 등급·지역·횟수 등 적용 조건(없으면 ""), "quote"}
+   한 문장에 지역·등급별 금액이 여럿이면 금액마다 따로 한 항목(quote는 같은 문장, condition으로 구분).
+   인원·건수·기간 같은 금액이 아닌 숫자, 심의·승인에 회부하는 기준 금액은 한도가 아니므로 뽑지 않는다.
 4. ratio_caps: 전체 예산 대비 비율 한도. {"targets": [비목들], "type": "min|max", "ratio": 0~1 소수, "quote"}
 
 JSON 객체 하나로만 답하라: {"expense_items": [...], "prohibitions": [...], "amount_caps": [...], "ratio_caps": [...]}
@@ -41,7 +45,7 @@ JSON 객체 하나로만 답하라: {"expense_items": [...], "prohibitions": [..
 
 
 def _norm(s: str) -> str:
-    return re.sub(r"[\s|*․·ㆍ]", "", s or "")
+    return re.sub(r"[\s|*․·ㆍ○※]", "", s or "").lstrip("-")  # 글머리표(※, -, ○) 유무로 같은 문장이 갈리지 않게
 
 
 def _num_in(n, quote: str) -> bool:
@@ -119,12 +123,16 @@ def extract_by_section(doc: str, runs: int = 1) -> dict:
         for got in gots:
             for key, items in got.items():
                 for it in items if isinstance(items, list) else []:
-                    sig = (key, _norm(it.get("quote", "")), _norm(str(it.get("target", it.get("item", it.get("targets", ""))))))
+                    sig = (key, _norm(it.get("quote", "")), _norm(str(it.get("target", it.get("item", it.get("targets", ""))))),
+                           it.get("limit"), _norm(str(it.get("condition", ""))))  # 한 문장에 지역별 금액이 여럿일 수 있음
                     if sig not in seen:
                         seen.add(sig)
                         merged.setdefault(key, []).append(it)
     if "prohibitions" in merged:
         merged["prohibitions"] = merge_same_quote(merged["prohibitions"])
+    for key, field in (("amount_caps", "limit"), ("ratio_caps", "ratio")):
+        if key in merged:  # 같은 문장·같은 수치인데 조건·대상 표현만 다른 회차별 중복
+            merged[key] = list({(_norm(x.get("quote", "")), x.get(field)): x for x in reversed(merged[key])}.values())[::-1]
     return merged
 
 
@@ -141,6 +149,9 @@ def merge_same_quote(prohibitions: list) -> list:
         if out[q].get("receipt_checkable") != it.get("receipt_checkable"):
             out[q]["receipt_checkable"] = None
             out[q]["review"] = "영수증으로 판정 가능한지 회차마다 엇갈림 - 사람이 정할 것"
+        if out[q].get("kind") != it.get("kind"):
+            out[q]["kind_conflict"] = sorted({str(out[q].get("kind")), str(it.get("kind"))})
+            out[q]["review"] = out[q].get("review", "") + " / 불가·다른항목포함이 회차마다 엇갈림"
     return list(out.values())
 
 
@@ -264,6 +275,9 @@ def _selfcheck():
         _ask = seq
         r = extract_by_section("# 1장\n유류비 톨비", runs=3)
         assert "failed" not in r and [p["target"] for p in r["prohibitions"]] == ["유류비", "톨비"]
+        _ask = lambda prompt: {"amount_caps": [{"target": "숙박비", "limit": 70000, "condition": "서울", "quote": "서울 70,000, 광역시 60,000"},
+                                               {"target": "숙박비", "limit": 60000, "condition": "광역시", "quote": "서울 70,000, 광역시 60,000"}]}
+        assert [a["limit"] for a in extract_by_section("# 숙박\n서울 70,000, 광역시 60,000", runs=2)["amount_caps"]] == [70000, 60000]
         m = merge_same_quote([{"target": "유류비", "quote": "유류비는 안 됨", "receipt_checkable": True},
                               {"target": "출장 유류비", "quote": "유류비는  안 됨", "receipt_checkable": False},
                               {"target": "톨비", "quote": "톨비", "receipt_checkable": True},
