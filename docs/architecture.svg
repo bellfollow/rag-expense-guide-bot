@@ -1,0 +1,124 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1500" height="1060" viewBox="0 0 1500 1060" font-family="'Malgun Gothic','Noto Sans KR',sans-serif">
+  <defs>
+    <marker id="ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="#555"/>
+    </marker>
+    <style>
+      .lane { fill:#f7f8fa; stroke:#c9ced6; stroke-width:1.2; }
+      .lh   { font-size:16px; font-weight:700; fill:#222; }
+      .box  { fill:#fff; stroke:#8a929e; stroke-width:1.4; }
+      .hard { fill:#fff4f3; stroke:#d0453a; stroke-width:2; }
+      .plan { fill:#f2faf3; stroke:#2e8b47; stroke-width:2; stroke-dasharray:7 5; }
+      .ext  { fill:#eef3fb; stroke:#5677a8; stroke-width:1.4; }
+      .t    { font-size:14px; font-weight:700; fill:#222; text-anchor:middle; }
+      .s    { font-size:12px; fill:#444; text-anchor:middle; }
+      .c    { font-size:11px; fill:#444; text-anchor:middle; font-family:Consolas,monospace; }
+      .r    { font-size:12px; fill:#c0392b; text-anchor:middle; font-weight:700; }
+      .l    { font-size:13px; fill:#333; }
+      .ln   { stroke:#555; stroke-width:1.4; fill:none; marker-end:url(#ar); }
+    </style>
+  </defs>
+
+  <text x="30" y="40" font-size="22" font-weight="700" fill="#111">rag-expense-guide-bot 구성도</text>
+  <text x="30" y="60" font-size="12" fill="#666">2026-12-14 기준 · 규정 문서 RAG 챗봇 + 증빙 서류 컴플라이언스</text>
+
+  <!-- Lane A: ingest -->
+  <rect class="lane" x="30" y="75" width="1110" height="145" rx="8"/>
+  <text class="lh" x="45" y="99">① 문서 적재 · 관리자 전용 (/convert-*, /embed-*)</text>
+  <rect class="box" x="50"  y="112" width="190" height="90" rx="6"/>
+  <text class="t" x="145" y="140">PDF 원문</text><text class="s" x="145" y="160">manual/</text><text class="s" x="145" y="178">지침·상위 규정·학칙</text>
+  <rect class="box" x="265" y="112" width="190" height="90" rx="6"/>
+  <text class="t" x="360" y="140">Gemini 변환</text><text class="s" x="360" y="160">PDF → 마크다운</text>
+  <rect class="box" x="480" y="112" width="190" height="90" rx="6"/>
+  <text class="t" x="575" y="140">청킹</text><text class="c" x="575" y="160">chunking.py</text><text class="s" x="575" y="178">제목·크기 기준 분할</text>
+  <rect class="box" x="695" y="112" width="190" height="90" rx="6"/>
+  <text class="t" x="790" y="140">문서 등급 분류</text><text class="s" x="790" y="160">법률 &gt; 시행령 &gt; …</text><text class="s" x="790" y="178">&gt; 사업지침 (rank)</text>
+  <rect class="box" x="910" y="112" width="190" height="90" rx="6"/>
+  <text class="t" x="1005" y="140">임베딩 → 저장</text><text class="c" x="1005" y="160">jina-embeddings-v3</text><text class="s" x="1005" y="178">1024차원 + BM25 색인</text>
+  <path class="ln" d="M240,157 H263"/><path class="ln" d="M455,157 H478"/><path class="ln" d="M670,157 H693"/><path class="ln" d="M885,157 H908"/>
+  <path class="ln" d="M1100,157 H1168"/>
+
+  <!-- Lane B: chat -->
+  <rect class="lane" x="30" y="235" width="1110" height="175" rx="8"/>
+  <text class="lh" x="45" y="259">② 규정 질의응답 · POST /chat (기본 twostage3)</text>
+  <rect class="box" x="50"  y="275" width="190" height="115" rx="6"/>
+  <text class="t" x="145" y="315">질문</text><text class="s" x="145" y="337">채팅 탭</text>
+  <rect class="box" x="265" y="275" width="190" height="115" rx="6"/>
+  <text class="t" x="360" y="315">질의 정리</text><text class="c" x="360" y="337">clean_query</text><text class="s" x="360" y="356">군더더기 제거</text>
+  <rect class="box" x="480" y="275" width="190" height="115" rx="6"/>
+  <text class="t" x="575" y="315">하이브리드 검색</text><text class="s" x="575" y="337">의미 + BM25, RRF</text><text class="s" x="575" y="356">원 질문 + 정리 질문</text>
+  <rect class="hard" x="695" y="275" width="190" height="115" rx="6"/>
+  <text class="t" x="790" y="305">비목 분류·추가검색</text><text class="c" x="790" y="325">classify_bimok</text><text class="c" x="790" y="343">bimok_definitions.md</text><text class="r" x="790" y="366">국가R&amp;D 비목 정의 고정</text>
+  <rect class="box" x="910" y="275" width="190" height="115" rx="6"/>
+  <text class="t" x="1005" y="315">답변 생성</text><text class="s" x="1005" y="337">근거 조항 인용</text><text class="s" x="1005" y="356">문서 등급 우선순위</text>
+  <path class="ln" d="M240,332 H263"/><path class="ln" d="M455,332 H478"/><path class="ln" d="M670,332 H693"/><path class="ln" d="M885,332 H908"/>
+  <path class="ln" d="M1100,365 H1168"/>
+
+  <!-- Lane C: receipt review -->
+  <rect class="lane" x="30" y="425" width="1110" height="345" rx="8"/>
+  <text class="lh" x="45" y="449">③ 증빙 서류 검토 · POST /review-settlement (영수증·세금계산서·별지9호)</text>
+  <rect class="box" x="50"  y="465" width="190" height="125" rx="6"/>
+  <text class="t" x="145" y="505">업로드</text><text class="s" x="145" y="527">서류 검토 탭</text><text class="s" x="145" y="546">이미지 여러 장 + 총 예산</text>
+  <rect class="box" x="265" y="465" width="190" height="125" rx="6"/>
+  <text class="t" x="360" y="495">추출</text><text class="s" x="360" y="517">Gemini vision</text><text class="s" x="360" y="536">날짜·거래처·금액·품목</text><text class="s" x="360" y="555">별지9호면 신청 내용</text><text class="c" x="360" y="573">(claim)</text>
+  <rect class="hard" x="480" y="465" width="190" height="125" rx="6"/>
+  <text class="t" x="575" y="495">비목 분류</text><text class="c" x="575" y="515">RECEIPT_CATEGORY_</text><text class="c" x="575" y="530">TAXONOMY</text><text class="s" x="575" y="550">비목·금지 목록 직접 기입</text><text class="r" x="575" y="572">규정 검색 없음</text>
+  <rect class="hard" x="695" y="465" width="190" height="125" rx="6"/>
+  <text class="t" x="790" y="495">규정 검토</text><text class="s" x="790" y="517">고정 검색어 "{세목} 한도"</text><text class="r" x="790" y="537">세목 없으면 검색 무의미</text><text class="s" x="790" y="557">금지 표현 게이트</text><text class="c" x="790" y="574">PROHIBITION_MARKERS</text>
+  <rect class="hard" x="910" y="465" width="190" height="125" rx="6"/>
+  <text class="t" x="1005" y="495">금액 한도</text><text class="c" x="1005" y="515">ABSOLUTE_CAP_RULES</text><text class="s" x="1005" y="537">식비 25,000원 등</text><text class="r" x="1005" y="557">수기 입력</text><text class="s" x="1005" y="575">코드로 계산 (LLM 아님)</text>
+  <path class="ln" d="M240,527 H263"/><path class="ln" d="M455,527 H478"/><path class="ln" d="M670,527 H693"/><path class="ln" d="M885,527 H908"/>
+
+  <text x="1015" y="615" font-size="12" fill="#666">파일별 결과 모음 ↓</text>
+  <path class="ln" d="M1005,590 V665 H887"/>
+  <rect class="box" x="50"  y="625" width="190" height="125" rx="6"/>
+  <text class="t" x="145" y="660">결과 화면</text><text class="s" x="145" y="682">건별 판정·불일치·중복</text><text class="s" x="145" y="701">비목 합계·비율 한도</text>
+  <rect class="box" x="265" y="625" width="190" height="125" rx="6"/>
+  <text class="t" x="360" y="660">신청 ↔ 증빙 비교</text><text class="c" x="360" y="682">compare_claim</text><text class="s" x="360" y="701">날짜·금액·거래처·비목</text><text class="s" x="360" y="720">(별지9호)</text>
+  <rect class="box" x="480" y="625" width="190" height="125" rx="6"/>
+  <text class="t" x="575" y="660">중복 증빙 감지</text><text class="s" x="575" y="682">거래처·금액·날짜 동일</text><text class="s" x="575" y="701">(파일 해시 아님)</text>
+  <rect class="hard" x="695" y="625" width="190" height="125" rx="6"/>
+  <text class="t" x="790" y="660">비율 한도</text><text class="c" x="790" y="682">SETTLEMENT_CAP_RULES</text><text class="s" x="790" y="701">시제품 50%↑, 기자재 20%↓</text><text class="r" x="790" y="722">수기 입력</text>
+  <path class="ln" d="M695,687 H672"/><path class="ln" d="M480,687 H457"/><path class="ln" d="M265,687 H242"/>
+
+  <!-- Right column: external / infra -->
+  <rect class="ext" x="1170" y="75" width="300" height="150" rx="8"/>
+  <text class="t" x="1320" y="110">Qdrant</text><text class="s" x="1320" y="133">벡터 DB (로컬 qdrant_data/)</text><text class="s" x="1320" y="153">조각 + 문서 등급</text><text class="s" x="1320" y="173">검색: 의미 · BM25(표준 라이브러리)</text>
+  <rect class="ext" x="1170" y="240" width="300" height="80" rx="8"/>
+  <text class="t" x="1320" y="272">Jina API</text><text class="s" x="1320" y="295">문서·질의 임베딩</text>
+  <rect class="ext" x="1170" y="335" width="300" height="140" rx="8"/>
+  <text class="t" x="1320" y="367">Gemini API</text><text class="s" x="1320" y="390">변환·추출·분류·검토·질의 정리</text><text class="c" x="1320" y="408">gemini-3.5-flash-lite</text><text class="s" x="1320" y="432">채팅 답변</text><text class="c" x="1320" y="450">gemini-3.1-flash-lite-preview</text>
+  <rect class="ext" x="1170" y="490" width="300" height="100" rx="8"/>
+  <text class="t" x="1320" y="520">실행 환경</text><text class="s" x="1320" y="543">Docker: fastapi 컨테이너 (FastAPI)</text><text class="s" x="1320" y="563">run_demo.bat / stop_demo.bat</text>
+
+  <!-- Legend -->
+  <rect x="1170" y="610" width="300" height="160" rx="8" fill="#fff" stroke="#c9ced6"/>
+  <text class="t" x="1320" y="636">범례</text>
+  <rect class="box"  x="1190" y="652" width="34" height="22" rx="4"/><text class="l" x="1236" y="668">문서를 바꿔도 동작 (범용)</text>
+  <rect class="hard" x="1190" y="686" width="34" height="22" rx="4"/><text class="l" x="1236" y="702">특정 사업 지식 하드코딩</text>
+  <rect class="plan" x="1190" y="720" width="34" height="22" rx="4"/><text class="l" x="1236" y="736">변경 예정</text>
+
+  <!-- Plan -->
+  <rect class="plan" x="30" y="790" width="760" height="250" rx="8"/>
+  <text class="lh" x="45" y="816">변경 예정 · 목표: 규정 문서만 바꾸면 동작하는 범용 구조</text>
+  <text class="l" x="50" y="846" font-weight="700">1단계  증빙 검토를 채팅과 같은 검색 기반으로 (③의 비목 분류·규정 검토)</text>
+  <text class="l" x="70" y="868">영수증 추출 결과 → 질문 문장 → 하이브리드 검색 → 찾은 조항을 근거로 비목·판정</text>
+  <text class="l" x="70" y="888">하드코딩 금지 목록·고정 검색어 제거</text>
+  <text class="l" x="70" y="908">판단 규율은 유지: 인쇄된 사실로만 지원불가 · 추정이면 확인필요 · 금지 조항 원문 인용</text>
+  <text class="l" x="70" y="928">검증: 라벨 31장 + 노래방·주류·별지9호, 변경 전후 비교 (승인 대기)</text>
+  <text class="l" x="50" y="960" font-weight="700">2단계  금액·비율 한도와 비목 정의를 문서 적재 때 자동 추출</text>
+  <text class="l" x="70" y="982">한도 조항 → 규칙 파일 (LLM 추출) → 사람 검수 → 코드로 계산</text>
+  <text class="l" x="70" y="1002">채팅의 bimok_definitions.md도 같은 방식으로</text>
+
+  <!-- Eval assets -->
+  <rect class="box" x="810" y="790" width="660" height="250" rx="8"/>
+  <text class="lh" x="825" y="816">평가 자산</text>
+  <text class="l" x="830" y="846">채팅 검색: dev 200문항 (핵심 조각 top5 175/200)</text>
+  <text class="l" x="830" y="868">채팅 답변: held-out 50문항 (맞음 32 · 기권 13 · 틀림 3 · 부분 2)</text>
+  <text class="l" x="830" y="890">채점은 Antigravity Neon으로 (API 채점 안 함)</text>
+  <text class="l" x="830" y="922">영수증: 라벨 31장 (eval/labels_prefilled.csv)</text>
+  <text class="l" x="830" y="944">실사진 164장 (tests/test_receipts/, git 제외) · 10장 시험 완료</text>
+  <text class="l" x="830" y="966">합성 증빙: 영수증 7 · 세금계산서 1 · 별지9호 9 (samples/make_receipts.py)</text>
+  <text class="l" x="830" y="998" fill="#c0392b">알려진 오판: 노래방 → 확인필요 (지원불가여야 함), 주류 → 확인필요,</text>
+  <text class="l" x="830" y="1018" fill="#c0392b">별지9호 08 비목 불일치 미검출 (세목 '해당없음'이라 비교 건너뜀)</text>
+</svg>
