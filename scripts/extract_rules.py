@@ -7,6 +7,7 @@ config.py에 손으로 적어 둔 RECEIPT_CATEGORY_TAXONOMY / ABSOLUTE_CAP_RULES
 사용: py -3.12 scripts/extract_rules.py manual/output/guiideline.md [out.json] [--whole]
      기본은 제목 단위 분할 추출. --whole은 문서 통째 1회 호출(비교용).
      금액 한도는 표마다 따로 한 번 더 뽑고(행·열 칸 숫자를 코드로 대조), 표에서 온 기존 한도를 대체한다. --no-tables로 끔.
+     --runs=N은 절마다 N번 물어 합친다(한 번에 빠지는 규칙 보완).
 """
 import json
 import re
@@ -101,23 +102,46 @@ def extract(doc: str) -> dict:
     return j if isinstance(j, dict) else {}
 
 
-def extract_by_section(doc: str) -> dict:
-    """'#'/'##' 제목 단위로 나눠 뽑고 합친다(문서 통째로 넣으면 놓치는 규칙이 있음). 같은 인용·대상은 하나로."""
+def extract_by_section(doc: str, runs: int = 1) -> dict:
+    """'#'/'##' 제목 단위로 나눠 뽑고 합친다(문서 통째로 넣으면 놓치는 규칙이 있음). 같은 인용·대상은 하나로.
+    runs>1이면 절마다 여러 번 물어 합집합(한 번에 빠지는 규칙이 있음). 모든 회차가 깨진 절만 failed."""
     secs = [s for s in re.split(r"\n(?=#{1,2} )", doc) if s.strip()]
     merged, seen = {}, set()
     for sec in secs:
-        try:
-            got = extract(sec)
-        except ValueError as err:
+        gots, err = [], None
+        for _ in range(runs):
+            try:
+                gots.append(extract(sec))
+            except ValueError as e:
+                err = e
+        if not gots:
             merged.setdefault("failed", []).append(_failed("절: " + sec.strip().split("\n")[0][:50], err))
-            continue
-        for key, items in got.items():
-            for it in items if isinstance(items, list) else []:
-                sig = (key, _norm(it.get("quote", "")), _norm(str(it.get("target", it.get("item", it.get("targets", ""))))))
-                if sig not in seen:
-                    seen.add(sig)
-                    merged.setdefault(key, []).append(it)
+        for got in gots:
+            for key, items in got.items():
+                for it in items if isinstance(items, list) else []:
+                    sig = (key, _norm(it.get("quote", "")), _norm(str(it.get("target", it.get("item", it.get("targets", ""))))))
+                    if sig not in seen:
+                        seen.add(sig)
+                        merged.setdefault(key, []).append(it)
+    if "prohibitions" in merged:
+        merged["prohibitions"] = merge_same_quote(merged["prohibitions"])
     return merged
+
+
+def merge_same_quote(prohibitions: list) -> list:
+    """같은 인용의 금지 항목은 하나로(회차마다 대상 표현만 달라 겹침). 영수증 판정 가능 여부가 엇갈리면 사람 검수로."""
+    out = {}
+    for it in prohibitions:
+        q = _norm(it.get("quote", ""))
+        if q not in out:
+            out[q] = dict(it)
+            continue
+        if it.get("target") != out[q].get("target"):  # 한 인용에 규칙이 둘인 경우도 있어 표현은 남김
+            out[q].setdefault("other_targets", []).append(it.get("target"))
+        if out[q].get("receipt_checkable") != it.get("receipt_checkable"):
+            out[q]["receipt_checkable"] = None
+            out[q]["review"] = "영수증으로 판정 가능한지 회차마다 엇갈림 - 사람이 정할 것"
+    return list(out.values())
 
 
 TABLE_PROMPT = """아래는 규정 문서의 표 하나와 그 앞뒤 설명이다. 표 칸에 적힌 금액 한도를 뽑아라.
@@ -229,6 +253,24 @@ def _selfcheck():
         assert [f["where"] for f in r["failed"]] == ["절: # 1장 깨짐"] and len(r["prohibitions"]) == 1
         v = verify(r, "유류비는 지원되지 않으며")
         assert v["failed"] == r["failed"] and v["rejected"] == []
+        # 여러 회차: 회차마다 다른 규칙이 나와도 합치고, 한 회차만 깨진 절은 failed가 아님
+        answers = iter([ValueError("깨짐"), {"prohibitions": [{"target": "유류비", "quote": "유류비"}]},
+                        {"prohibitions": [{"target": "유류비", "quote": "유류비"}, {"target": "톨비", "quote": "톨비"}]}])
+        def seq(prompt):
+            a = next(answers)
+            if isinstance(a, Exception):
+                raise a
+            return a
+        _ask = seq
+        r = extract_by_section("# 1장\n유류비 톨비", runs=3)
+        assert "failed" not in r and [p["target"] for p in r["prohibitions"]] == ["유류비", "톨비"]
+        m = merge_same_quote([{"target": "유류비", "quote": "유류비는 안 됨", "receipt_checkable": True},
+                              {"target": "출장 유류비", "quote": "유류비는  안 됨", "receipt_checkable": False},
+                              {"target": "톨비", "quote": "톨비", "receipt_checkable": True},
+                              {"target": "톨비 영수증", "quote": "톨비", "receipt_checkable": True}])
+        assert [(x["target"], x["receipt_checkable"], "review" in x) for x in m] == [("유류비", None, True), ("톨비", True, False)]
+        assert m[0]["other_targets"] == ["출장 유류비"]
+        _ask = fake
         kept, rej, tabs, failed = extract_tables("깨짐\n| 구분 | 금액 |\n|---|---|\n| A | 1,000 |")
         assert failed[0]["where"] == "표: 구분 | 금액" and kept == []
     finally:
@@ -257,7 +299,8 @@ if __name__ == "__main__":
         except ValueError as err:
             raw = {"failed": [_failed("문서 전체", err)]}
     else:
-        raw = extract_by_section(doc)
+        runs = next((int(a.split("=")[1]) for a in sys.argv if a.startswith("--runs=")), 1)
+        raw = extract_by_section(doc, runs)
     result = verify(raw, doc)
     if "--no-tables" not in sys.argv:
         result = merge_table_caps(result, *extract_tables(doc))
