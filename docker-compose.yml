@@ -25,6 +25,7 @@ services:
       - ./chunking.py:/app/chunking.py
       - ./embeddings.py:/app/embeddings.py
       - ./pipeline.py:/app/pipeline.py
+      - ./rules:/app/rules
       - ./static:/app/static
       - ./validate_conversion.py:/app/validate_conversion.py
       - ./bimok_definitions.md:/app/bimok_definitions.md

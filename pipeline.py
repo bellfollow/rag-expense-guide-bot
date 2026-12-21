@@ -3,16 +3,17 @@ import os
 import re
 import tempfile
 from datetime import datetime
+from functools import lru_cache
 from pathlib import Path
 
 import google.generativeai as genai
 
 from config import (
     GEMINI_CONVERT_MODEL, GEMINI_CHAT_MODEL, GEMINI_CONFIG, GEMINI_QUERY_CLEAN_MODEL, qdrant_client,
-    GEMINI_RECEIPT_EXTRACT_MODEL, GEMINI_RECEIPT_CLASSIFY_MODEL, GEMINI_RECEIPT_COMPLIANCE_MODEL,
+    GEMINI_RECEIPT_EXTRACT_MODEL, GEMINI_RECEIPT_COMPLIANCE_MODEL, RECEIPT_CLASSIFY_INSTRUCTION, RULES_DIR,
     GEMINI_DOC_MATCH_MODEL,
     GEMINI_DOC_TIER_MODEL, DEFAULT_DOC_TIER, get_doc_tier_override, build_doc_tier,
-    SETTLEMENT_CAP_RULES, ABSOLUTE_CAP_RULES, PROHIBITION_MARKERS,
+    PROHIBITION_MARKERS,
 )
 from chunking import clean_markdown, select_and_chunk, filter_chunks, extract_section_title
 from embeddings import embed_texts, delete_chunks_for_file, store_chunks, search, hybrid_search, get_stored_files, set_doc_tier_for_file
@@ -385,52 +386,95 @@ async def _match_supporting_documents(
                 pass
 
 
-def check_absolute_cap(
-    sub_item: str, amount: int | float,
-    grade: str | None = None, region: str | None = None, days: int = 1,
-) -> dict:
-    """ABSOLUTE_CAP_RULES 기준 결정론적 절대금액 판정. LLM에 묻지 않는다 — 금액 오독은 치명적.
-    sub_item이 등록된 규칙 어느 것과도 정확히 일치하지 않으면(세부항목 불명확 포함) unknown을
-    반환한다 — 모르면 모른다고 하지, 아무 규칙이나 들이대 오탐을 만들지 않는다.
-    grade가 grade_dependent 규칙에서 None이면 가장 관대한 등급(rule["default_grade"])으로
-    판정한다 — false negative는 감수하되 false positive는 만들지 않기 위함.
-    region은 현재 구현된 규칙(#2/#3/#6/#7) 중 쓰는 게 없다(지역별 캡인 #8 숙박비는 미구현,
-    이유는 ABSOLUTE_CAP_RULES 옆 주석 참고) — 향후 규칙 확장 대비 시그니처만 유지."""
-    rule = next((r for r in ABSOLUTE_CAP_RULES if sub_item in r["sub_items"]), None)
-    if rule is None:
-        return {
-            "status": "unknown", "rule": None, "limit": None, "actual": amount,
-            "reason": f"'{sub_item}'에 대한 절대금액 규칙 없음(미구현이거나 세부항목 특정 불가)",
-            "citation": None,
-        }
+# ── 규칙 파일 ────────────────────────────────────────────────
+# 비목·금지·한도는 규정 문서에서 추출·검수한 rules/*.rules.json에서 읽는다(규정 교체 = 파일 교체).
+# 코드는 파일 형식과 계산 방법만 안다.
 
-    if rule["grade_dependent"]:
-        g = grade or rule["default_grade"]
-        if g not in rule["limits"]:
-            return {
-                "status": "unknown", "rule": rule["label"], "limit": None, "actual": amount,
-                "reason": f"등급 값 '{g}'이 이 규칙의 등급 구간({list(rule['limits'])})에 없음",
-                "citation": f"{rule['source']['location']} — \"{rule['source']['quote']}\"",
-            }
-        limit = rule["limits"][g]
-    else:
-        limit = rule["limits"]["ALL"]
+def _rnorm(s) -> str:
+    return re.sub(r"[\s|*․·ㆍ○※]", "", str(s or "")).lstrip("-")
 
-    if rule["unit"] in ("1일", "1박"):
-        limit = limit * max(days or 1, 1)
 
-    citation = f"{rule['source']['location']} — \"{rule['source']['quote']}\""
-    if rule["type"] == "금지형":
-        status = "violation" if amount > limit else "ok"
-        reason = f"{rule['label']} {limit:,.0f}원 {'초과' if status == 'violation' else '이내'} — 실제 {amount:,.0f}원"
-    else:  # 절차형
-        status = "review" if amount >= limit else "ok"
-        reason = f"{rule['label']} {limit:,.0f}원 {'이상 — 심의위원회 회부 대상' if status == 'review' else '미만'} — 실제 {amount:,.0f}원"
+@lru_cache(maxsize=1)
+def load_rules() -> dict:
+    """RULES_DIR의 *.rules.json을 모두 읽어 목록끼리 합친다. 금지 항목에는 P1부터 번호를 붙인다."""
+    merged = {"expense_items": [], "prohibitions": [], "amount_caps": [], "ratio_caps": [], "review_thresholds": []}
+    for f in sorted(Path(RULES_DIR).glob("*.rules.json")):
+        r = json.loads(f.read_text(encoding="utf-8"))
+        for k in merged:
+            merged[k] += [{**x, "source_file": r.get("source", f.name)} for x in r.get(k, [])]
+    for i, p in enumerate(merged["prohibitions"], 1):
+        p["id"] = f"P{i}"
+    return merged
 
-    return {
-        "status": status, "rule": rule["label"], "limit": limit, "actual": amount,
-        "reason": reason, "citation": citation,
-    }
+
+def taxonomy_text(rules: dict) -> str:
+    """분류 프롬프트의 비목·금지·한도 대상 목록. 내용은 전부 규칙 파일에서 온다."""
+    cats: dict[str, list[str]] = {}
+    for x in rules["expense_items"]:
+        cats.setdefault(x.get("category") or "기타", []).append(x["item"])
+    L = ["# 비목 목록 (아래 목록에서만 골라라. 목록에 없는 명칭을 지어내지 마라)"]
+    L += [f"- {c}: {', '.join(items)}" for c, items in cats.items()]
+
+    def line(p):
+        why = f"{p['covered_by']}에 포함되어 따로 청구할 수 없음" if p.get("kind") == "다른항목포함" and p.get("covered_by") else "지원 불가"
+        exc = f" (예외: {p['exception']})" if p.get("exception") else ""
+        return f"- {p['id']}. {p['target']} — {why}{exc}. 원문: \"{p['quote']}\""
+    L += ["", "# 금지 항목", "", "[영수증만으로 판정 가능한 금지 항목] 영수증에 인쇄된 사실로 해당하면 \"지원불가\"."]
+    L += [line(p) for p in rules["prohibitions"] if p.get("receipt_checkable")]
+    L += ["", "[영수증만으로는 판정할 수 없는 금지 항목] 이것만으로는 \"확인필요\"."]
+    L += [line(p) for p in rules["prohibitions"] if not p.get("receipt_checkable")]
+    targets = list(dict.fromkeys(c["target"] for c in rules["amount_caps"]))
+    L += ["", "# 한도 대상 (cap_target은 이 중에서만)", ", ".join(targets)]
+    return "\n".join(L)
+
+
+@lru_cache(maxsize=1)
+def _classify_model():
+    return genai.GenerativeModel(
+        model_name="gemini-3.5-flash-lite",
+        system_instruction=RECEIPT_CLASSIFY_INSTRUCTION.format(taxonomy=taxonomy_text(load_rules())),
+    )
+
+
+def check_absolute_cap(cap_target: str | None, amount: int | float, sub_item: str | None = None,
+                       main_category: str | None = None, days: int = 1, rules: dict | None = None) -> dict:
+    """규칙 파일의 금액 한도로 결정론적 판정. LLM에 묻지 않는다 — 금액 오독은 치명적.
+    - 대상 이름이 정확히(공백·글머리표 무시) 같은 한도만 쓴다. 없으면 unknown — 아무 규칙이나 들이대지 않는다.
+    - 조건 없는 한도를 넘으면 violation.
+    - 등급·지역 같은 조건이 붙은 한도만 있으면, 영수증으로 조건을 알 수 없으니 가장 큰 값을 넘을 때만 review.
+      (조건 목록이 다 뽑혔는지 모른다 — 예: 숙박비 A급 실비는 표에 금액이 없어 빠진다. 그래서 violation으로 단정하지 않는다)
+    - 회부·승인 기준 금액(review_thresholds)에 걸리면 review."""
+    rules = rules or load_rules()
+    t = _rnorm(cap_target)
+    caps = [c for c in rules["amount_caps"] if t and _rnorm(c["target"]) == t]
+    unit = lambda c: max(days or 1, 1) if c.get("unit") in ("1일", "1박") else 1
+    cite = lambda c: f"{c.get('source_file', '')} — \"{c['quote']}\""
+    plain = [c for c in caps if not c.get("condition")]
+    if plain:
+        c = max(plain, key=lambda c: c["limit"] * unit(c))
+        limit = c["limit"] * unit(c)
+        if amount > limit:
+            return {"status": "violation", "rule": c["target"], "limit": limit, "actual": amount,
+                    "reason": f"{c['target']} 한도 {limit:,.0f}원 초과 — 실제 {amount:,.0f}원", "citation": cite(c)}
+    elif caps:
+        c = max(caps, key=lambda c: c["limit"] * unit(c))
+        limit = c["limit"] * unit(c)
+        if amount > limit:
+            return {"status": "review", "rule": c["target"], "limit": limit, "actual": amount,
+                    "reason": f"{c['target']} 한도({c['condition']}) 중 가장 큰 {limit:,.0f}원 초과 — 실제 {amount:,.0f}원. "
+                              "등급·지역 등 조건을 확인할 것", "citation": cite(c)}
+    names = {_rnorm(x) for x in (cap_target, sub_item, main_category) if x}
+    for th in rules["review_thresholds"]:
+        if _rnorm(th["target"]) in names and amount >= th["limit"]:
+            return {"status": "review", "rule": th["target"], "limit": th["limit"], "actual": amount,
+                    "reason": f"{th['target']} {th['limit']:,.0f}원 이상 — {th.get('action') or '별도 심의·승인 대상'}",
+                    "citation": cite(th)}
+    if not caps:
+        return {"status": "unknown", "rule": None, "limit": None, "actual": amount,
+                "reason": f"'{cap_target or sub_item}'에 대한 금액 한도 없음(규칙 파일에 없거나 대상 특정 불가)", "citation": None}
+    c = caps[0]
+    return {"status": "ok", "rule": c["target"], "limit": max(x["limit"] * unit(x) for x in caps), "actual": amount,
+            "reason": f"{c['target']} 한도 이내 — 실제 {amount:,.0f}원", "citation": cite(c)}
 
 
 async def classify_receipt(
@@ -472,7 +516,7 @@ async def classify_receipt(
     if extracted.get("is_receipt") is False:
         return {"extracted": extracted, "classification": None, "compliance": None, "sources": []}
 
-    # 2. 비목 분류 (고정 목록 기반, RAG 없이 직접 판정 — 목록이 작고 완결돼있어 검색보다 안정적)
+    # 2. 비목 분류 (규칙 파일의 비목·금지 목록 기반, RAG 없이 직접 판정 — 목록이 작고 완결돼있어 검색보다 안정적)
     classify_prompt = (
         f"[영수증 정보]\n"
         f"- 항목: {extracted.get('item')}\n"
@@ -481,7 +525,7 @@ async def classify_receipt(
         f"- 날짜: {extracted.get('date')}\n\n"
         "[지시] 위 영수증이 비목 목록 중 어디에 해당하는지 판단하라."
     )
-    classify_resp = GEMINI_RECEIPT_CLASSIFY_MODEL.generate_content(classify_prompt, generation_config=GEMINI_CONFIG)
+    classify_resp = _classify_model().generate_content(classify_prompt, generation_config=GEMINI_CONFIG)
     try:
         classification = json.loads(_strip_json_fence(classify_resp.text))
     except (json.JSONDecodeError, ValueError) as e:
@@ -492,14 +536,14 @@ async def classify_receipt(
     # 대신 지원불가 근거(금지 조항) 자체를 검색어로 써서 컴플라이언스 단계가 인용할 근거를 확보한다.
     # "한도/사용기준"과 "제출서류"를 한 쿼리에 섞으면 그 두 단어가 각자 다른 참고표(불인정기준 표 vs
     # 제출서류 표)를 무관하게 끌어올려서 서로를 오염시킨다 — 목적별로 분리해 검색한다.
+    rules = load_rules()
+    prohibition = next((p for p in rules["prohibitions"] if p["id"] == classification.get("prohibition")), None)
+    if prohibition:  # 분류가 고른 금지 항목 — 원문 인용과 예외를 판정 근거로 붙인다
+        classification["prohibition_rule"] = {k: prohibition.get(k) for k in ("id", "target", "kind", "covered_by", "exception", "quote", "source_file")}
     if classification.get("flag") == "지원불가":
-        # flag=지원불가면 sub_item이 "해당없음"이라 검색 재료가 없다.
-        # taxonomy의 금지 목록이 유한·고정이므로 쿼리도 고정으로 둔다.
-        # item(LLM 출력)을 쓰면 단일 실패점이 하나 늘고, 단독으로는 조항을 못 끌어온다(측정함).
-        queries = [
-            "국내여비 유류비 렌터카 주차비 청구 불가",
-            "회의비 현물성 물품 구매 지급 불가 불인정기준",
-        ]
+        # flag=지원불가면 sub_item이 "해당없음"이라 검색 재료가 없다. 고른 금지 항목의 원문으로 그 조항을 찾는다.
+        # 원문을 못 받았으면 영수증 품목으로 찾는다(조항을 못 찾을 수 있음 — 컴플라이언스가 확인불가로 둔다).
+        queries = [prohibition["quote"]] if prohibition else [f"{extracted.get('item') or ''} 지원 불가".strip()]
     else:
         sub_item = classification.get('sub_item') or ''
         queries = [
@@ -574,8 +618,8 @@ async def classify_receipt(
     # grade/region은 현재 추출 단계가 뽑지 않으므로 항상 None으로 넘긴다 — LLM에게
     # 추론시키지 않고, 없는 채로 보수적으로(가장 관대한 등급 기본값) 판정한다.
     compliance["absolute_cap"] = check_absolute_cap(
-        sub_item=classification.get("sub_item") or "",
-        amount=extracted.get("amount") or 0,
+        classification.get("cap_target"), extracted.get("amount") or 0,
+        sub_item=classification.get("sub_item"), main_category=classification.get("main_category"),
     )
 
     # 4. 증빙서류 첨부 여부 매칭 (supporting_docs 있을 때만 수행)
@@ -626,20 +670,27 @@ def compare_claim(claim: dict, extracted: dict, classification: dict | None) -> 
 
 # ── 정산보고서 일괄 검토 ─────────────────────────────────────
 
-def _check_settlement_caps(category_totals: dict, sub_item_totals: dict, total_budget: int) -> list[dict]:
-    """SETTLEMENT_CAP_RULES 기준으로 비목별 계상비율 캡 초과 여부 검증."""
-    violations = []
-    for rule in SETTLEMENT_CAP_RULES:
+def _check_settlement_caps(category_totals: dict, sub_item_totals: dict, total_budget: int, rules: dict | None = None) -> list[dict]:
+    """규칙 파일의 비율 한도로 비목별 계상비율 초과 여부 검증. 대상 이름은 대분류·세목 어느 쪽이든 공백 무시로 맞춘다."""
+    rules = rules or load_rules()
+    totals = {}
+    for d in (category_totals, sub_item_totals):
+        for k, v in d.items():
+            totals[_rnorm(k)] = totals.get(_rnorm(k), 0) + v
+    violations, seen = [], set()
+    for rule in rules["ratio_caps"]:
         if rule["type"] == "min":  # A-08: 'N% 이상 계상'은 예산 편성표 기준이라 영수증 누계로는 판정 불가 → 건너뜀
             continue
-        source = sub_item_totals if rule["scope"] == "sub_item" else category_totals
-        amount = sum(source.get(k, 0) for k in rule["keys"])
+        keys = tuple(sorted(_rnorm(t) for t in rule["targets"]))
+        if (keys, rule["ratio"]) in seen:  # 같은 한도가 다른 문장에서 두 번 뽑힌 경우
+            continue
+        seen.add((keys, rule["ratio"]))
+        amount = sum(totals.get(k, 0) for k in keys)
         ratio = amount / total_budget if total_budget else 0
-        exceeded = ratio < rule["ratio"] if rule["type"] == "min" else ratio > rule["ratio"]
-        if exceeded:
+        if ratio > rule["ratio"]:
             violations.append({
-                "rule": rule["label"],
-                "keys": rule["keys"],
+                "rule": rule["quote"],
+                "keys": rule["targets"],
                 "type": rule["type"],
                 "threshold_ratio": rule["ratio"],
                 "actual_ratio": round(ratio, 4),
@@ -650,7 +701,7 @@ def _check_settlement_caps(category_totals: dict, sub_item_totals: dict, total_b
 
 async def review_settlement(files: list[tuple[bytes, str]], total_budget: int | None = None, top_k: int = 5) -> dict:
     """정산보고서(영수증 여러 건) 일괄 검토. 각 영수증은 classify_receipt() 로직을 그대로 재사용.
-    total_budget 제공 시에만 비목별 계상비율 캡(SETTLEMENT_CAP_RULES) 검증."""
+    total_budget 제공 시에만 비목별 계상비율 한도(규칙 파일 ratio_caps) 검증."""
     lines = []
     failed = []
     for content, filename in files:

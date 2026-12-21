@@ -5,7 +5,7 @@
 
 필요: requests, pandas.  레포/venv/도커 무관 — 앱만 떠 있으면 됨.
 """
-import argparse, csv, json
+import argparse, csv, json, re
 from pathlib import Path
 import pandas as pd
 import requests
@@ -22,6 +22,10 @@ LEGACY_SUB_ITEM = {
 # citation 채점용 정답 조항 — jsonl에 저장하지 않으므로 legacy jsonl 포함 전부 id로 CSV 조인한다.
 # 조인 범위: gold_citation, gold_phrase 두 컬럼만 (그 외 컬럼은 jsonl의 want를 그대로 쓴다).
 LABELS_CSV = Path(__file__).parent / "labels_prefilled.csv"
+
+
+def _sub(v):  # 비목명 비교: 규칙 파일 비목명("국내여비", "기자재 구입비")과 예전 목록명("국내여비(운임/…)")을 같게
+    return re.sub(r"\(.*?\)|\s", "", str(v or ""))
 
 
 def norm(v):
@@ -137,7 +141,7 @@ def score(out, report):
     for key, cmp, label in [
         ("amount", lambda g, w: norm(g) == w and w is not None, "금액"),
         ("date", lambda g, w: str(g)[:10] == str(w)[:10] and w, "날짜"),
-        ("sub_item", lambda g, w: str(g).strip() == str(w).strip(), "비목 분류"),
+        ("sub_item", lambda g, w: _sub(g) == _sub(w), "비목 분류"),
         ("flag", lambda g, w: str(g).strip() == str(w).strip(), "flag"),
         ("status", lambda g, w: str(g).strip() == str(w).strip(), "status"),
     ]:
